@@ -1,0 +1,164 @@
+from fastapi import APIRouter, Body, HTTPException, Query
+import pickle
+from pydantic import BaseModel
+from typing import Literal
+import os
+from core.classifier import classify_prompt
+from core.retriever import retrieve_relevant_chunks
+from core.clustering import cluster_chunks
+from core.graph_builder import project_chunks_and_centroids, compute_edges, compute_directed_edges
+from core.explainer import summarize_concept
+from core.embedding import load_index_from_supabase_if_needed, cleanup_user_vectorstore
+router = APIRouter()
+
+META_PATH = "vectorstore/meta.pkl"
+
+@router.post("/query")
+async def handle_query(user_query: str):
+    intent = classify_prompt(user_query)
+    # Adjust top_k depending on intent
+    top_k = 10
+
+    retrieved = retrieve_relevant_chunks(user_query, intent, top_k=top_k)
+    concepts = cluster_chunks(retrieved, min_cluster_size=3)
+    return {
+        "intent": intent,
+        "concepts": [
+            {
+                "concept_id": c["concept_id"],
+                "label": c["label"],
+                "doc_type_distribution": get_doc_type_distribution(c["chunks"]),
+                "chunks": c["chunks"],
+                "num_chunks": len(c["chunks"])
+            } for c in concepts
+        ],
+        "num_chunks": len(retrieved),
+        "num_concepts": len(concepts)
+    }
+
+class QueryInput(BaseModel):
+    user_id: str
+    user_query: str
+    intent: Literal["auto", "code_to_doc", "doc_to_code"]
+
+@router.post("/graph-data")
+async def generate_graph(data: QueryInput):
+    user_id = data.user_id
+    user_query=data.user_query
+    intent = data.intent
+    if intent == "auto":
+        intent = classify_prompt(user_query)
+    top_k = 15
+    index_path, meta_path = load_index_from_supabase_if_needed(user_id)
+    retrieved = retrieve_relevant_chunks(user_query, intent, top_k, index_path, meta_path)
+    concepts = cluster_chunks(retrieved, min_cluster_size=3)
+    layout = project_chunks_and_centroids(concepts)
+    edges = compute_edges(concepts, top_n=3)
+    directed = compute_directed_edges(concepts)
+    cleanup_user_vectorstore(user_id)
+    # print(layout)
+    # print(edges)
+    #print(directed)
+    return {
+        "intent": intent,
+        "num_concepts": len(concepts),
+        "concepts": [
+            {
+                "concept_id": c["concept_id"],
+                "label": c["label"],
+                "doc_type_distribution": get_doc_type_distribution(c["chunks"]),
+                "num_chunks": len(c["chunks"])
+            } for c in concepts
+        ],
+        "layout": layout,
+        "edges": edges,
+        "directed_edges": directed
+    }
+
+def get_doc_type_distribution(chunks):
+    from collections import Counter
+    return dict(Counter(c["doc_type"] for c in chunks))
+
+# @router.post("/explain-node")
+# async def explain_node(
+#     chunks: list = Body(...),
+#     label: list[str] = Body(default=[])
+# ):
+#     explanation = summarize_concept(chunks)
+#     return {
+#         "label": label,
+#         "explanation": explanation
+#     }
+
+@router.post("/concept-summary")
+async def get_concept_summary(
+    concept_id: str = Body(...),
+    chunks: list = Body(...),
+    label: list[str] = Body(default=[])
+):
+    explanation = summarize_concept(chunks, concept_id=concept_id)
+    return {
+        "concept_id": concept_id,
+        "label": label,
+        "explanation": explanation
+    }
+
+# @router.post("/refresh-summary")
+# async def refresh_concept_summary(
+#     concept_id: str = Body(...),
+#     chunks: list = Body(...),
+#     label: list[str] = Body(default=[])
+# ):
+#     explanation = summarize_concept(chunks, label, concept_id=concept_id, force=True)
+#     return {
+#         "concept_id": concept_id,
+#         "label": label,
+#         "explanation": explanation
+#     }
+
+@router.get("/file-summary")
+async def file_summary(user_id: str = Query(...)):
+    try:
+        _, meta_path = load_index_from_supabase_if_needed(user_id)
+    except Exception as e:
+        return {
+            "total_unique_files": 0,
+            "code_files_count": 0,
+            "doc_files_count": 0
+        }
+
+    if not os.path.exists(meta_path):
+        return {
+            "total_unique_files": 0,
+            "code_files_count": 0,
+            "doc_files_count": 0
+        }
+
+    with open(meta_path, "rb") as f:
+        metadata = pickle.load(f)
+
+    unique_sources = set()
+    code_files = set()
+    doc_files = set()
+
+    for chunk in metadata:
+        source = chunk.get("source")
+        doc_type = chunk.get("doc_type")
+        if source:
+            unique_sources.add(source)
+
+            if doc_type == "code":
+                code_files.add(source)
+
+            elif doc_type in {"pdf", "readme"} and any(source.endswith(ext) for ext in [".pdf", ".md"]):
+                doc_files.add(source)
+
+    return {
+        "total_unique_files": len(unique_sources),
+        "code_files_count": len(code_files),
+        "doc_files_count": len(doc_files)
+    }
+
+@router.get("/keep-alive")
+async def health_check():
+    return {"status": "ok"}
