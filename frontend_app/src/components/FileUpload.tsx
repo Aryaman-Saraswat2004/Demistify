@@ -1,0 +1,309 @@
+'use client'
+import React, { useState, useCallback } from 'react';
+import { Upload, File, FileText, Archive, X } from 'lucide-react';
+
+interface FileUploadProps {
+  onFilesUploaded: (files: File[]) => void;
+  onTextInput: (text: string) => void;
+  userId: string
+}
+
+export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextInput, userId }) => {
+  const [dragActive, setDragActive] = useState(false);
+  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+  const [textInput, setTextInput] = useState('');
+  const [activeTab, setActiveTab] = useState<'files' | 'text'>('files');
+  const [isUploading, setIsUploading] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
+  const [isTextUploading, setIsTextUploading] = useState(false);
+
+  const handleIndexFiles = async () => {
+  if (uploadedFiles.length === 0 || isUploading) return;
+  setIsUploading(true);
+
+  try {
+    for (const file of uploadedFiles) {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("user_id", userId);
+      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload`, {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Failed to upload ${file.name}: ${response.statusText}`);
+      }
+
+      const result = await response.json();
+      //console.log(`Indexed ${file.name}:`, result);
+    }
+
+    // Clear the local uploadedFiles state
+    setUploadedFiles([]);
+  } catch (error) {
+    console.error("Error uploading files:", error);
+    alert("There was an error indexing one or more files.");
+  } finally {
+    setIsUploading(false);
+  }
+};
+
+  const handleClearVectorstore = async () => {
+  if (isClearing) return;
+  setIsClearing(true);
+  try {
+    const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/refresh-index`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ user_id: userId }), // Pass userId in body
+    });
+
+    if (!response.ok) {
+      throw new Error("Failed to clear vectorstore.");
+    }
+
+    const result = await response.json();
+  } catch (error) {
+    console.error("Error clearing vectorstore:", error);
+    // alert("There was an error clearing the vectorstore.");
+  } finally {
+    setIsClearing(false);
+  }
+};
+
+
+  const handleDrag = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'dragenter' || e.type === 'dragover') {
+      setDragActive(true);
+    } else if (e.type === 'dragleave') {
+      setDragActive(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+
+    const files = Array.from(e.dataTransfer.files);
+    const validFiles = files.filter(file => 
+      file.name.endsWith('.zip') || 
+      file.name.endsWith('.pdf') || 
+      file.name.endsWith('.md') ||
+      file.type.startsWith('text/')
+    );
+
+    if (validFiles.length > 0) {
+      setUploadedFiles(prev => [...prev, ...validFiles]);
+      onFilesUploaded(validFiles);
+    }
+  }, [onFilesUploaded]);
+
+  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length > 0) {
+      setUploadedFiles(prev => [...prev, ...files]);
+      onFilesUploaded(files);
+    }
+  };
+
+  const removeFile = (index: number) => {
+    setUploadedFiles(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleTextSubmit = async () => {
+    const trimmedText = textInput.trim();
+    if (!trimmedText || isTextUploading) return;
+
+    setIsTextUploading(true);
+
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload-text`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          user_id: userId,
+          text: trimmedText,
+          label: "pasted_text",
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to process text.");
+      }
+
+      const result = await response.json();
+      setTextInput(""); 
+      onTextInput(trimmedText);
+    } catch (error) {
+      console.error("Error uploading text:", error);
+      alert("There was an error processing the pasted text.");
+    } finally {
+      setIsTextUploading(false);
+    }
+  };
+
+  const getFileIcon = (fileName: string) => {
+    if (fileName.endsWith('.zip')) return <Archive className="w-5 h-5 text-purple-500" />;
+    if (fileName.endsWith('.pdf')) return <FileText className="w-5 h-5 text-red-500" />;
+    if (fileName.endsWith('.md')) return <FileText className="w-5 h-5 text-blue-500" />;
+    return <File className="w-5 h-5 text-gray-500" />;
+  };
+
+  return (
+    <div className="w-full max-w-2xl mx-auto">
+      {/* Tab Navigation */}
+      <div className="flex mb-6 bg-white/10 backdrop-blur-md rounded-lg p-1">
+        <button
+          onClick={() => setActiveTab('files')}
+          className={`flex-1 py-2 px-4 rounded-md transition-all duration-200 ${
+            activeTab === 'files' 
+              ? 'bg-white text-gray-900 shadow-md' 
+              : 'text-white hover:bg-white/10'
+          }`}
+        >
+          Upload Files
+        </button>
+        <button
+          onClick={() => setActiveTab('text')}
+          className={`flex-1 py-2 px-4 rounded-md transition-all duration-200 ${
+            activeTab === 'text' 
+              ? 'bg-white text-gray-900 shadow-md' 
+              : 'text-white hover:bg-white/10'
+          }`}
+        >
+          Paste Text
+        </button>
+      </div>
+
+      {activeTab === 'files' ? (
+        <div className="space-y-6">
+          {/* File Upload Area */}
+          <div
+            className={`relative border-2 border-dashed rounded-xl p-8 transition-all duration-300 ${
+              dragActive 
+                ? 'border-blue-400 bg-blue-50/50 scale-105' 
+                : 'border-white/30 bg-white/5 hover:bg-white/10'
+            }`}
+            onDragEnter={handleDrag}
+            onDragLeave={handleDrag}
+            onDragOver={handleDrag}
+            onDrop={handleDrop}
+          >
+            <input
+              type="file"
+              multiple
+              accept=".zip,.pdf,.md,.txt"
+              onChange={handleFileInput}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+            
+            <div className="text-center">
+              <Upload className="w-12 h-12 text-white/70 mx-auto mb-4" />
+              <h3 className="text-xl font-semibold text-white mb-2">
+                Drop files here or click to browse
+              </h3>
+              <p className="text-white/60 mb-4">
+                Supports .zip, .pdf, .md files and text documents
+              </p>
+              <div className="flex justify-center space-x-4 text-sm text-white/50">
+                <span className="flex items-center"><Archive className="w-4 h-4 mr-1" /> ZIP</span>
+                <span className="flex items-center"><FileText className="w-4 h-4 mr-1" /> PDF</span>
+                <span className="flex items-center"><FileText className="w-4 h-4 mr-1" /> MD</span>
+              </div>
+            </div>
+          </div>
+            {/* Index File Button */}
+          <div className="mt-6 flex justify-between items-center">
+          <button
+            onClick={handleIndexFiles}
+            disabled={isUploading}
+            className={`px-6 py-2 rounded-lg transition-colors ${
+              isUploading 
+                ? 'bg-gray-400 text-white cursor-not-allowed' 
+                : 'bg-green-600 hover:bg-green-700 text-white'
+            }`}
+          >
+            {isUploading ? 'Indexing...' : 'Index File'}
+          </button>
+
+          <button
+            onClick={handleClearVectorstore}
+            disabled={isClearing}
+            className={`px-6 py-2 rounded-lg transition-colors ${
+              isClearing
+                ? 'bg-gray-400 text-white cursor-not-allowed'
+                : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
+          >
+            {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
+          </button>
+        </div>
+
+          {/* Uploaded Files List */}
+          {uploadedFiles.length > 0 && (
+            <div className="bg-white/10 backdrop-blur-md rounded-xl p-6">
+              <h4 className="text-lg font-semibold text-white mb-4">Documents Added for Indexing</h4>
+              <div className="max-h-64 overflow-y-auto space-y-3 pr-2">
+                {uploadedFiles.map((file, index) => (
+                  <div key={index} className="flex items-center justify-between bg-white/10 rounded-lg p-3">
+                    <div className="flex items-center space-x-3">
+                      {getFileIcon(file.name)}
+                      <div>
+                        <p className="text-white font-medium">{file.name}</p>
+                        <p className="text-white/60 text-sm">{(file.size / 1024).toFixed(1)} KB</p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => removeFile(index)}
+                      className="text-white/60 hover:text-red-400 transition-colors"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-white/10 backdrop-blur-md rounded-xl p-6">
+          <h4 className="text-lg font-semibold text-white mb-4">Paste Your Content</h4>
+          <textarea
+            value={textInput}
+            onChange={(e) => setTextInput(e.target.value)}
+            placeholder="Paste your code, documentation, or any text content here..."
+            className="w-full h-64 bg-white/10 border border-white/20 rounded-lg p-4 text-white placeholder-white/50 resize-none focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-transparent"
+          />
+          <div className="mt-4 flex justify-between items-center">
+          <button
+          onClick={handleTextSubmit}
+          disabled={!textInput.trim() || isTextUploading}
+          className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        >
+          {isTextUploading ? 'Processing...' : 'Process Text'}
+        </button>
+          <button
+            onClick={handleClearVectorstore}
+            disabled={isClearing}
+            className={`px-6 py-2 rounded-lg transition-colors ${
+              isClearing
+                ? 'bg-gray-400 text-white cursor-not-allowed'
+                : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
+          >
+            {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
+          </button>
+        </div>
+        </div>
+      )}
+    </div>
+  );
+};
