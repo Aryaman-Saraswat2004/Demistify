@@ -2,9 +2,10 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import { Upload, Search, Brain, Compass, FileText, Zap, Users, Cloud, RotateCcw,  ArrowRight, Menu, X} from 'lucide-react';
-import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton } from "@clerk/clerk-react";
+import { SignInButton, SignUpButton, UserButton, useAuth } from "@clerk/nextjs";
 
 function App() {
+  const { isSignedIn } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
   const router = useRouter();
   const features = [
@@ -75,7 +76,7 @@ function App() {
             {/* Desktop auth buttons */}
             <div className="hidden md:block">
               <div className="ml-4 flex items-center md:ml-6 space-x-3">
-                <SignedOut>
+                {!isSignedIn && (<>
                 <SignInButton mode="modal" forceRedirectUrl={'/dashboard'}>
                   <button className="text-slate-300 hover:text-white px-4 py-2 rounded-md text-sm font-medium">
                     Log In
@@ -86,12 +87,12 @@ function App() {
                     Sign Up
                   </button>
                 </SignUpButton>
-              </SignedOut>
+              </>)}
               {/* Show this when user IS signed in */}
-              <SignedIn>
+              {isSignedIn && (<>
                 {/* User profile menu with sign-out option */}
                 <UserButton />
-              </SignedIn>
+              </>)}
               </div>
             </div>
 
@@ -110,7 +111,7 @@ function App() {
       
       <div className="pt-4 pb-3 border-t border-slate-700/50">
         <div className="flex items-center px-3 space-x-3">
-          <SignedOut>
+          {!isSignedIn && (<>
                 <SignInButton mode="modal">
                   <button className="text-slate-300 hover:text-white px-4 py-2 rounded-md text-sm font-medium">
                     Log In
@@ -121,12 +122,12 @@ function App() {
                     Sign Up
                   </button>
                 </SignUpButton>
-              </SignedOut>
+              </>)}
               {/* Show this when user IS signed in */}
-              <SignedIn>
+              {isSignedIn && (<>
                 {/* User profile menu with sign-out option */}
-                <UserButton afterSignOutUrl="/" />
-              </SignedIn>
+                <UserButton />
+              </>)}
         </div>
       </div>
     </div>
