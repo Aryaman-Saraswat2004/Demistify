@@ -90,10 +90,14 @@ logged per-request by `routers/query.py`).
 - **No re-embedding on the request path.** Chunks retrieved from FAISS carry their vector
   back via `index.reconstruct(i)` — free, since FAISS already computed it during search —
   instead of calling the embedder a second time during clustering.
-- **Local-disk mode by default.** If `SUPABASE_URL` is unset, all Supabase sync is
-  skipped and indexes live purely on local disk. This is the intentional demo
-  configuration — one less network hop per query, no 7-day free-tier project-pause risk
-  mid-interview.
+- **Local-disk mode when `SUPABASE_URL` is unset** — all Supabase sync is skipped and
+  indexes live purely on local disk (`core/supabase.py: SUPABASE_ENABLED`). Note: this
+  repo's actual `.env` *does* have real Supabase credentials configured, so uploads
+  will sync to Supabase Storage on this machine. That's fine — queries always check
+  local disk first (`load_index_from_supabase_if_needed`) and only fall back to a
+  Supabase download if the local files are missing, so the pre-indexed demo account
+  (see below) queries entirely off local disk regardless. If you want a fully offline
+  demo with zero Supabase dependency, blank out `SUPABASE_URL` before the interview.
 
 ## Known limitations (honest, on purpose)
 

@@ -59,9 +59,11 @@ Every item here is something an interviewer would see fail.
       `inclusionai/ling-3.0-flash:free`, `nvidia/nemotron-3-nano-30b-a3b:free` in
       order, with a null-content check (a 200 with empty `content` is treated as a
       failure, not a success) and `timeout=10`. Re-checked against OpenRouter's live
-      public `/models` catalog — all three IDs still exist. **Still not exercised
-      against a real completion** — that needs an actual `OPENROUTER_API_KEY`, which
-      is blank in `.env`.
+      public `/models` catalog — all three IDs still exist. **Fully verified live**:
+      a real `OPENROUTER_API_KEY` was added to `.env` and `/concept-summary` was hit
+      through a running FastAPI process against real pre-indexed chunks — 200, a real
+      generated explanation, well inside the 10s per-model timeout on the first model
+      tried (`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`).
 - [x] **`summary_cache` re-enabled** in `explainer.py` — active, keyed by
       `concept_id`, only caches real successes (not the fallback string).
 - [x] **`useEffect` dep fixed** in `QueryInterface.tsx` — now `[userId]`.
@@ -213,17 +215,26 @@ This is the screen the interviewer stares at for ten minutes.
         **Action for the owner:** run `npm run build` and `npm run dev` locally
         before the interview — far more likely to work on a normal machine, and
         worth confirming once rather than trusting the sandbox result.
-- [ ] **Live 5x click-through with real Clerk sign-in** — deferred to the owner,
-      running on their own machine, using the runbook below. Needs a real
-      `OPENROUTER_API_KEY` in `.env` first (currently blank) or the concept-explain
-      click will fail every time.
-- [ ] Pre-index a good dataset on the owner's account — **no `vectorstore/` exists
-      anywhere on disk right now** (expected: it's gitignored, and this pass never
-      had the owner's real Clerk `user_id` to index under). Before the interview:
-      sign in once, and either paste this repo's own README/`core/` through
-      `/upload-text` (a reasonable demo beat — "here's a map of the tool you're
-      looking at") or upload a more interesting real codebase. Confirm it survives a
-      backend restart.
+- [ ] **Live 5x click-through with real Clerk sign-in** — the one piece that
+      genuinely requires a human at a real browser (Clerk sign-in isn't something
+      this pass can do headlessly). Everything it depends on is now in place: a real
+      `OPENROUTER_API_KEY` is in `.env` and verified working end to end, and
+      `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/` is pre-built and verified
+      queryable. Run the runbook below 5x on your own machine before the interview —
+      what's left to catch is browser/UI-layer stuff (render glitches, click targets,
+      perceived responsiveness) that a server-side smoke test can't see.
+- [x] Pre-index a good dataset on the owner's account — done. `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/`
+      now holds 158 chunks: this repo's own `core/`, `routers/`, and `main.py` (through
+      the real `process_code_zip` path — 56 code chunks, method-level via the
+      AST-walk fix) plus `README.md`, `PLAN.md`, `INTERVIEW_PREP.md`, and `CLAUDE.md`
+      (through `process_markdown` — 102 chunks). "Here's a map of the tool you're
+      looking at" is the actual demo content now, not a placeholder. Verified live:
+      queried `/graph-data` against this exact `user_id` through a running FastAPI
+      process — 200, 6 concepts, 15 semantic edges, 13 directed edges,
+      `/file-summary` reports 16 unique files (12 code, 4 doc). This is gitignored
+      user data, so it lives only on disk — confirm it's still there after your
+      first real sign-in, since a `vectorstore/<user_id>/` mismatch (wrong Clerk env,
+      different project ID, etc.) would show up as an empty state instead of this.
 - [x] Two-command local startup, documented — see `README.md` → "Running it locally".
 - [x] README with architecture, how it works, design decisions, honest limitations —
       done, see `README.md`.
@@ -278,8 +289,8 @@ than silence.
    per-request by `routers/query.py`, confirmed live this pass). Real-world numbers
    against a bigger, real dataset will run higher, mostly in the `cluster` step —
    worth timing once for real before the interview and updating this line.
-6. Click node → explanation. **Not timed this pass** — `OPENROUTER_API_KEY` is blank in
-   `.env`; add a real key and confirm the three model IDs in `explainer.py` still
-   resolve (OpenRouter's free-tier catalog changes) before relying on this live.
+6. Click node → explanation. **Verified live this pass** — real key, real request
+   against `/concept-summary`, 200 with a genuine generated explanation, comfortably
+   inside the 10s per-model timeout on the first model tried.
 7. Toggle Semantic ↔ Topological — confirms both `edges` and `directed_edges` render
    and that `Sidebar.tsx`'s Kahn sort produces a sane-looking suggested order.
