@@ -78,28 +78,49 @@ def extract_python_chunks(code, file_name, source):
     except SyntaxError:
         return []  # Skip files with invalid syntax
 
+    lines = code.splitlines()
     chunk_id = 0
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            start_lineno = node.lineno - 1  # AST line numbers are 1-indexed
-            end_lineno = getattr(node, 'end_lineno', None)
 
-            if end_lineno is None:
-                # Estimate end line manually if not available (Python <3.8 fallback)
-                end_lineno = max([child.lineno for child in ast.walk(node) if hasattr(child, 'lineno')], default=start_lineno)
+    def add_chunk(start_lineno, end_lineno):
+        nonlocal chunk_id
+        chunk = "\n".join(lines[start_lineno:end_lineno]).strip()
+        if len(chunk) > 20:
+            chunks.append({
+                "content": chunk,
+                "doc_type": "code",
+                "source": source,
+                "file_name": file_name,
+                "index": chunk_id
+            })
+            chunk_id += 1
 
-            lines = code.splitlines()[start_lineno:end_lineno]
-            chunk = "\n".join(lines).strip()
+    def node_end(node, fallback):
+        end_lineno = getattr(node, 'end_lineno', None)
+        if end_lineno is None:
+            # Estimate end line manually if not available (Python <3.8 fallback)
+            end_lineno = max([c.lineno for c in ast.walk(node) if hasattr(c, 'lineno')], default=fallback)
+        return end_lineno
 
-            if len(chunk) > 20:
-                chunks.append({
-                    "content": chunk,
-                    "doc_type": "code",
-                    "source": source,
-                    "file_name": file_name,
-                    "index": chunk_id
-                })
-                chunk_id += 1
+    # ast.iter_child_nodes(tree) only reached the module's *direct* children,
+    # so a method defined inside a class was never its own chunk -- the whole
+    # class collapsed into one blob and individual methods were invisible to
+    # retrieval. ast.walk(tree) reaches every nested def: methods, methods of
+    # nested classes, and nested/closure functions alike.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            # Chunk the class's own preamble (decorators, base classes,
+            # docstring, class-level attributes) on its own, rather than
+            # re-emitting the whole class body -- that would just duplicate
+            # every method chunk verbatim inside a second, bigger chunk.
+            method_starts = [
+                child.lineno - 1 for child in node.body
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            preamble_end = min(method_starts) if method_starts else node_end(node, node.lineno - 1)
+            add_chunk(node.lineno - 1, preamble_end)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add_chunk(node.lineno - 1, node_end(node, node.lineno - 1))
+
     return chunks
 
 def extract_js_ts_chunks(code: str, file_name: str, source: str, min_chunk_size: int = 100):
@@ -268,7 +289,14 @@ def process_code_zip(zip_bytes: bytes, source: str):
 
                     if file.endswith(".py"):
                         chunks.extend(extract_python_chunks(code, file, file_source))
-                    elif file.endswith((".js", ".ts")):
+                    elif file.endswith((".js", ".ts", ".jsx", ".tsx")):
+                        # extract_js_ts_chunks pattern-matches on `class`,
+                        # `function`, and arrow-function syntax, which is the
+                        # same surface JSX/TSX components are written with
+                        # (`function Foo() {}` / `const Foo = () => {}`).
+                        # Only .js/.ts reached it before, so every React
+                        # component fell through to the naive line-based
+                        # fallback below instead.
                         chunks.extend(extract_js_ts_chunks(code, file, file_source))
                     else:
                         chunks.extend(fallback_chunker(code, file, file_source))

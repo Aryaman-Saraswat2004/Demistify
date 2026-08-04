@@ -1,8 +1,15 @@
 import sys
 import os
+import logging
+import time
+from contextlib import asynccontextmanager
+import numpy as np
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import upload, query
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 # Temporarily spoof sys.path[0] to bypass NLTK's security check for 'regex'
 original_path0 = sys.path[0] if sys.path else None
@@ -32,7 +39,45 @@ def download_nltk_data():
 
 download_nltk_data()
 
-app = FastAPI(title="Demistify API", version="1.0.0")
+
+def _warm_up():
+    """Pay the one-time model-load and numba JIT-compile costs at process
+    startup instead of on the interviewer's first click (PLAN.md Phase 3).
+    Both the embedder (weight loading) and UMAP (numba compilation) have a
+    fixed cost independent of input size, so doing it once here means every
+    real request after startup only pays for its own actual work.
+    """
+    t0 = time.perf_counter()
+    try:
+        from core.models import get_embedder
+        get_embedder().encode(["warm-up"])
+        t1 = time.perf_counter()
+        logger.info("Warm-up: embedder loaded + dummy encode in %.2fs", t1 - t0)
+    except Exception as e:
+        t1 = time.perf_counter()
+        logger.warning("Warm-up: embedder load failed, will load lazily on first request: %s", e)
+
+    try:
+        import umap
+        # 50 points clears graph_builder.UMAP_MIN_POINTS (40) so this
+        # actually exercises the UMAP code path a real request would hit,
+        # not the small-graph PCA fallback.
+        dummy = np.random.rand(50, 16).astype("float32")
+        umap.UMAP(n_components=2, n_neighbors=5, n_jobs=-1, low_memory=True).fit_transform(dummy)
+        t2 = time.perf_counter()
+        logger.info("Warm-up: UMAP numba JIT compiled in %.2fs", t2 - t1)
+    except Exception as e:
+        logger.warning("Warm-up: UMAP JIT warm-up failed, first real UMAP call will pay the cost: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _warm_up()
+    logger.info("Demistify backend ready.")
+    yield
+
+
+app = FastAPI(title="Demistify API", version="1.0.0", lifespan=lifespan)
 
 # CORS. allow_origins=["*"] combined with allow_credentials=True is
 # spec-invalid (browsers reject the wildcard when credentials are allowed,

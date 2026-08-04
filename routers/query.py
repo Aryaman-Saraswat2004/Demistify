@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Body, HTTPException, Query
 import pickle
 import logging
+import time
 from pydantic import BaseModel
 from typing import Literal
 import os
@@ -11,7 +12,6 @@ from core.graph_builder import project_chunks_and_centroids, compute_edges, comp
 from core.explainer import summarize_concept
 from core.embedding import (
     load_index_from_supabase_if_needed,
-    cleanup_user_vectorstore,
     IndexNotFoundError,
 )
 
@@ -31,12 +31,16 @@ async def generate_graph(data: QueryInput):
     user_query = data.user_query
     intent = data.intent
 
+    t_start = time.perf_counter()
+
     try:
         if intent == "auto":
             intent = classify_prompt(user_query)
         top_k = 15
         index_path, meta_path = load_index_from_supabase_if_needed(user_id)
+        t_loaded = time.perf_counter()
         retrieved = retrieve_relevant_chunks(user_query, intent, top_k, index_path, meta_path)
+        t_retrieved = time.perf_counter()
     except IndexNotFoundError:
         # Expected, common case: user hasn't uploaded anything yet for this
         # session. Typed 404 so the frontend can show an inline message
@@ -53,11 +57,29 @@ async def generate_graph(data: QueryInput):
         logger.error(f"/graph-data failed while loading/retrieving for {user_id}: {e}")
         raise HTTPException(status_code=503, detail="Could not load your index. Please try again.")
 
-    concepts = cluster_chunks(retrieved, min_cluster_size=3)
+    # Note: no cleanup_user_vectorstore() call here anymore. It used to run
+    # (and, when SUPABASE_ENABLED, re-download) on every single query — see
+    # PLAN.md Phase 3. The index is small, local-disk state that's cheap to
+    # keep around; there's no per-query reason to delete it.
+    concepts = cluster_chunks(retrieved, min_cluster_size=2)
+    t_clustered = time.perf_counter()
     layout = project_chunks_and_centroids(concepts)
+    t_projected = time.perf_counter()
     edges = compute_edges(concepts, top_n=3)
     directed = compute_directed_edges(concepts)
-    cleanup_user_vectorstore(user_id)
+    t_end = time.perf_counter()
+
+    logger.info(
+        "graph-data timing for %s: load=%.3fs retrieve=%.3fs cluster=%.3fs "
+        "project=%.3fs edges=%.3fs total=%.3fs",
+        user_id,
+        t_loaded - t_start,
+        t_retrieved - t_loaded,
+        t_clustered - t_retrieved,
+        t_projected - t_clustered,
+        t_end - t_projected,
+        t_end - t_start,
+    )
 
     return {
         "intent": intent,

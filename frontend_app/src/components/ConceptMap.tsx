@@ -1,5 +1,5 @@
 'use client';
-import React, { useRef, useState, useCallback, useEffect } from 'react';
+import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react';
 import { GraphData } from '@/app/types';
 import { GitBranch, Shuffle, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 
@@ -35,18 +35,39 @@ const PADDING = 120;          // px of breathing room on each side
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4.0;
 
-const CONCEPT_COLORS: Record<string, string> = {
-  concept_0: '#3B82F6',
-  concept_1: '#10B981',
-  concept_2: '#8B5CF6',
-  concept_3: '#F59E0B',
-  concept_4: '#EF4444',
-  concept_5: '#6366F1',
-  concept_6: '#14B8A6',
-  concept_7: '#E11D48',
-  concept_8: '#84CC16',
-  concept_9: '#0EA5E9',
-};
+// A fixed, deliberate neutral for the "unclustered" bucket (backend label:
+// "Miscellaneous") -- chunks that didn't cohere into a topic. Previously this
+// same grey only showed up as an *accidental* fallback for any concept_id
+// that missed a hardcoded palette entry (concept_10+), which made a real
+// cluster indistinguishable from "didn't cluster." Naming it here keeps that
+// distinction intentional even though the two cases still share a color.
+const UNCLUSTERED_COLOR = '#64748B';
+
+/**
+ * Golden-angle hue rotation. Unlike a hardcoded concept_0..concept_9 palette
+ * (which silently ran out and turned grey past 10 concepts), this produces a
+ * visually distinct color for any concept index -- adjacent indices are
+ * always ~137.5° apart on the hue wheel, so colors never bunch up even as
+ * the count grows.
+ */
+function hslColor(index: number): string {
+  const hue = (index * 137.508) % 360;
+  return `hsl(${hue.toFixed(1)}, 70%, 60%)`;
+}
+
+function buildColorMap(concepts: { concept_id: string }[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  let i = 0;
+  for (const c of concepts) {
+    if (c.concept_id === 'unclustered') {
+      map[c.concept_id] = UNCLUSTERED_COLOR;
+    } else {
+      map[c.concept_id] = hslColor(i);
+      i += 1;
+    }
+  }
+  return map;
+}
 
 // ─── component ───────────────────────────────────────────────────────────────
 
@@ -65,6 +86,8 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
   const dragStart  = useRef({ x: 0, y: 0 });
   const txStart    = useRef({ x: 0, y: 0 });
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
+
+  const colorMap = useMemo(() => buildColorMap(graphData.concepts), [graphData.concepts]);
 
   // ── coordinate system ──────────────────────────────────────────────────────
 
@@ -156,7 +179,7 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
   const getColor = (conceptId: string, selected: boolean, hovered: boolean) => {
     if (selected) return '#F59E0B';
     if (hovered)  return '#EC4899';
-    return CONCEPT_COLORS[conceptId] || '#6B7280';
+    return colorMap[conceptId] || UNCLUSTERED_COLOR;
   };
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -260,7 +283,7 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
 
             const sp = toSVG(src.x, src.y);
             const tp = toSVG(tgt.x, tgt.y);
-            const strokeColor = CONCEPT_COLORS[edge.source] || '#6B7280';
+            const strokeColor = colorMap[edge.source] || UNCLUSTERED_COLOR;
             const sw = Math.max(1.2, edge.weight * 2.5);
 
             if (viewMode === 'topological') {
@@ -414,7 +437,7 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
         <h3 className="text-xs font-semibold text-white/60 uppercase tracking-wider mb-2">Clusters</h3>
         <div className="space-y-1.5">
           {graphData.concepts.map(concept => {
-            const color = CONCEPT_COLORS[concept.concept_id] || '#6B7280';
+            const color = colorMap[concept.concept_id] || UNCLUSTERED_COLOR;
             const label = concept.label?.[0] || concept.concept_id;
             const isSel = selectedConcept === concept.concept_id;
             return (

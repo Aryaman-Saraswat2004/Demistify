@@ -1,8 +1,18 @@
 import numpy as np
 import math
 import umap
+from sklearn.decomposition import PCA
 from typing import List, Dict
 from sklearn.metrics.pairwise import cosine_similarity
+
+# Below this many total points (chunks + centroids), UMAP's manifold-learning
+# edge over a plain linear projection is negligible -- there simply isn't
+# enough data for it to find meaningful local structure -- while its numba
+# JIT compile path is a fixed 20-40s cost regardless of input size. A single
+# query's graph (top_k=15 chunks plus a handful of concept centroids) sits
+# comfortably under this, so PCA is the common case; UMAP kicks in once a
+# graph is big enough to actually benefit.
+UMAP_MIN_POINTS = 40
 
 def compute_centroid(vectors):
     return np.mean(vectors, axis=0)
@@ -59,18 +69,30 @@ def project_chunks_and_centroids(concepts: List[Dict]) -> Dict:
 
         num_points = len(all_embeddings)
         if num_points < 3:
-            raise ValueError("Too few points for UMAP projection")
+            raise ValueError("Too few points for a 2D projection")
 
-        n_neighbors = max(5, min(50, int(np.log2(num_points) * 2)))
+        if num_points < UMAP_MIN_POINTS:
+            # See UMAP_MIN_POINTS above. PCA is deterministic and near-instant
+            # (no JIT warm-up), which matters more than manifold fidelity when
+            # there are only a dozen-odd points to place.
+            n_components = min(2, num_points, all_embeddings.shape[1])
+            projections = PCA(n_components=n_components).fit_transform(all_embeddings)
+            if n_components < 2:
+                # PCA needs >=2 output dims for a 2D scatter; pad with zeros
+                # in the pathological case of a single-dimension embedding.
+                pad = np.zeros((num_points, 2 - n_components))
+                projections = np.hstack([projections, pad])
+        else:
+            n_neighbors = max(5, min(50, int(np.log2(num_points) * 2)))
 
-        reducer = umap.UMAP(
-            n_components=2,
-            n_neighbors=n_neighbors,
-            n_jobs=-1,
-            low_memory=True
-        )
+            reducer = umap.UMAP(
+                n_components=2,
+                n_neighbors=n_neighbors,
+                n_jobs=-1,
+                low_memory=True
+            )
 
-        projections = reducer.fit_transform(all_embeddings)
+            projections = reducer.fit_transform(all_embeddings)
 
         chunk_proj = projections[:len(all_chunk_embeddings)]
         centroid_proj = projections[len(all_chunk_embeddings):]
@@ -123,8 +145,13 @@ def compute_edges(concepts, top_n=3, similarity_threshold=0.2):
         return []
     centroids = np.vstack(centroids)
     sim_matrix = cosine_similarity(centroids)
-    # print(sim_matrix)
-    edges = set()
+
+    # `seen_pairs` holds plain (a, b) 2-tuples so membership checks actually
+    # match. The previous version tested a 2-tuple against a set that only
+    # ever contained 3-tuples (a, b, weight) -- `(a, b) not in edges` was
+    # true unconditionally, so the dedup check never fired.
+    seen_pairs = set()
+    edges = []
 
     for i in range(len(centroids)):
         sims = sim_matrix[i]
@@ -138,14 +165,15 @@ def compute_edges(concepts, top_n=3, similarity_threshold=0.2):
         for j, score in ranked:
             if score < similarity_threshold:
                 break
-            a, b = sorted([id_map[i], id_map[j]])
-            if (a, b) not in edges:
-                edges.add((a, b, float(score)))
+            pair = tuple(sorted([id_map[i], id_map[j]]))
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                edges.append({"source": pair[0], "target": pair[1], "weight": float(score)})
                 count += 1
             if count >= top_n:
                 break
 
-    return [{"source": a, "target": b, "weight": w} for (a, b, w) in edges]
+    return edges
 
 def compute_directed_edges(concepts, threshold=0):
     """

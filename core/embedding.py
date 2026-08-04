@@ -33,6 +33,12 @@ def build_or_update_index(embeddings, chunks, user_id: str):
         return 0, None, None
 
     embeddings = np.array(embeddings).astype("float32")
+    # BGE is trained for cosine similarity. Normalize once here, at storage
+    # time, so every vector that ever comes back out of the index (via
+    # search() or reconstruct()) is already unit-length -- callers never have
+    # to remember to normalize themselves. Paired with IndexFlatIP below,
+    # inner product on unit vectors == cosine similarity.
+    faiss.normalize_L2(embeddings)
 
     # Prepare user-specific paths
     user_dir = os.path.join("vectorstore", user_id)
@@ -49,7 +55,7 @@ def build_or_update_index(embeddings, chunks, user_id: str):
                 index = faiss.read_index(index_path)
             except Exception:
                 print(f"[WARN] Corrupted FAISS index for {user_id}, creating new one.")
-                index = faiss.IndexFlatL2(embeddings.shape[1])
+                index = faiss.IndexFlatIP(embeddings.shape[1])
                 metadata = []
             else:
                 # Load metadata safely
@@ -63,7 +69,7 @@ def build_or_update_index(embeddings, chunks, user_id: str):
                 else:
                     metadata = []
         else:
-            index = faiss.IndexFlatL2(embeddings.shape[1])
+            index = faiss.IndexFlatIP(embeddings.shape[1])
             metadata = []
 
         # Add new chunks and embeddings
