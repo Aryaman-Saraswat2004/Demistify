@@ -1,6 +1,13 @@
 import sys
+cwd_removed = False
 if sys.path and sys.path[0] == "":
     sys.path.pop(0)
+    cwd_removed = True
+
+import nltk
+
+if cwd_removed:
+    sys.path.insert(0, "")
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
