@@ -1,6 +1,6 @@
 'use client'
 import React, { useState, useCallback } from 'react';
-import { Upload, File, FileText, Archive, X } from 'lucide-react';
+import { Upload, File, FileText, Archive, X, CheckCircle } from 'lucide-react';
 
 interface FileUploadProps {
   onFilesUploaded: (files: File[]) => void;
@@ -16,34 +16,40 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
   const [isUploading, setIsUploading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [isTextUploading, setIsTextUploading] = useState(false);
+  const [indexingQueued, setIndexingQueued] = useState(false);
+
+  const showQueuedBadge = () => {
+    setIndexingQueued(true);
+    setTimeout(() => setIndexingQueued(false), 4000);
+  };
 
   const handleIndexFiles = async () => {
   if (uploadedFiles.length === 0 || isUploading) return;
   setIsUploading(true);
 
   try {
-    for (const file of uploadedFiles) {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("user_id", userId);
-      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload`, {
-        method: "POST",
-        body: formData,
-      });
+    // Upload all files in parallel — backend returns instantly (background task)
+    await Promise.all(
+      uploadedFiles.map((file) => {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("user_id", userId);
+        return fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload`, {
+          method: "POST",
+          body: formData,
+        }).then((res) => {
+          if (!res.ok) throw new Error(`Failed to upload ${file.name}`);
+          return res.json();
+        });
+      })
+    );
 
-      if (!response.ok) {
-        throw new Error(`Failed to upload ${file.name}: ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      //console.log(`Indexed ${file.name}:`, result);
-    }
-
-    // Clear the local uploadedFiles state
+    // Clear files and show instant success — indexing happens in background
     setUploadedFiles([]);
+    showQueuedBadge();
   } catch (error) {
     console.error("Error uploading files:", error);
-    alert("There was an error indexing one or more files.");
+    alert("There was an error queuing one or more files for indexing.");
   } finally {
     setIsUploading(false);
   }
@@ -142,6 +148,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
       const result = await response.json();
       setTextInput(""); 
       onTextInput(trimmedText);
+      showQueuedBadge();
     } catch (error) {
       console.error("Error uploading text:", error);
       alert("There was an error processing the pasted text.");
@@ -225,13 +232,15 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
           <button
             onClick={handleIndexFiles}
             disabled={isUploading}
-            className={`px-6 py-2 rounded-lg transition-colors ${
-              isUploading 
-                ? 'bg-gray-400 text-white cursor-not-allowed' 
+            className={`px-6 py-2 rounded-lg transition-all flex items-center gap-2 ${
+              isUploading
+                ? 'bg-blue-500 text-white cursor-not-allowed'
                 : 'bg-green-600 hover:bg-green-700 text-white'
             }`}
           >
-            {isUploading ? 'Indexing...' : 'Index File'}
+            {isUploading ? (
+              <><span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />Uploading...</>
+            ) : 'Index File'}
           </button>
 
           <button
@@ -246,6 +255,14 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
             {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
           </button>
         </div>
+
+          {/* Background indexing badge */}
+          {indexingQueued && (
+            <div className="mt-3 flex items-center gap-2 bg-green-500/20 border border-green-500/40 rounded-lg px-4 py-2 text-green-300 text-sm animate-pulse">
+              <CheckCircle className="w-4 h-4" />
+              Files queued! Indexing in background — you can start chatting now.
+            </div>
+          )}
 
           {/* Uploaded Files List */}
           {uploadedFiles.length > 0 && (
@@ -286,9 +303,11 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
           <button
           onClick={handleTextSubmit}
           disabled={!textInput.trim() || isTextUploading}
-          className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
         >
-          {isTextUploading ? 'Processing...' : 'Process Text'}
+          {isTextUploading ? (
+            <><span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />Processing...</>
+          ) : 'Process Text'}
         </button>
           <button
             onClick={handleClearVectorstore}
@@ -302,6 +321,12 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
             {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
           </button>
         </div>
+        {indexingQueued && (
+          <div className="mt-3 flex items-center gap-2 bg-green-500/20 border border-green-500/40 rounded-lg px-4 py-2 text-green-300 text-sm animate-pulse">
+            <CheckCircle className="w-4 h-4" />
+            Text queued! Indexing in background — you can start chatting now.
+          </div>
+        )}
         </div>
       )}
     </div>

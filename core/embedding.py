@@ -21,7 +21,7 @@ def embed_chunks(chunks):
         return []
     model = get_embedder()
     texts = [chunk["content"] for chunk in chunks]
-    embeddings = model.encode(texts, batch_size=128, show_progress_bar=False)
+    embeddings = model.encode(texts, batch_size=256, show_progress_bar=False)
     return embeddings
 
 def build_or_update_index(embeddings, chunks, user_id: str):
