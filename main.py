@@ -1,18 +1,17 @@
 import sys
-cwd_removed = False
-if sys.path and sys.path[0] == "":
-    sys.path.pop(0)
-    cwd_removed = True
+import os
+cwd_removed = None
+if sys.path and sys.path[0] in ("", os.getcwd()):
+    cwd_removed = sys.path.pop(0)
 
 import nltk
 
-if cwd_removed:
-    sys.path.insert(0, "")
+if cwd_removed is not None:
+    sys.path.insert(0, cwd_removed)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import upload, query
-import nltk
 from dotenv import load_dotenv
 import os
 
