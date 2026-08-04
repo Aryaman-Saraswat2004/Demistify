@@ -16,3 +16,4 @@ filelock
 requests
 umap-learn
 keybert
+regex
