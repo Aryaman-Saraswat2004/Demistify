@@ -1,3 +1,7 @@
+import sys
+if sys.path and sys.path[0] == "":
+    sys.path.pop(0)
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import upload, query
