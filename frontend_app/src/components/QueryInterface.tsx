@@ -47,7 +47,7 @@ useEffect(() => {
   if (userId) {
     fetchFileSummary();
   }
-}, []);
+}, [userId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

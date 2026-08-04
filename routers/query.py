@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Body, HTTPException, Query
 import pickle
+import logging
 from pydantic import BaseModel
 from typing import Literal
 import os
@@ -8,7 +9,13 @@ from core.retriever import retrieve_relevant_chunks
 from core.clustering import cluster_chunks
 from core.graph_builder import project_chunks_and_centroids, compute_edges, compute_directed_edges
 from core.explainer import summarize_concept
-from core.embedding import load_index_from_supabase_if_needed, cleanup_user_vectorstore
+from core.embedding import (
+    load_index_from_supabase_if_needed,
+    cleanup_user_vectorstore,
+    IndexNotFoundError,
+)
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 META_PATH = "vectorstore/meta.pkl"
@@ -44,21 +51,37 @@ class QueryInput(BaseModel):
 @router.post("/graph-data")
 async def generate_graph(data: QueryInput):
     user_id = data.user_id
-    user_query=data.user_query
+    user_query = data.user_query
     intent = data.intent
-    if intent == "auto":
-        intent = classify_prompt(user_query)
-    top_k = 15
-    index_path, meta_path = load_index_from_supabase_if_needed(user_id)
-    retrieved = retrieve_relevant_chunks(user_query, intent, top_k, index_path, meta_path)
+
+    try:
+        if intent == "auto":
+            intent = classify_prompt(user_query)
+        top_k = 15
+        index_path, meta_path = load_index_from_supabase_if_needed(user_id)
+        retrieved = retrieve_relevant_chunks(user_query, intent, top_k, index_path, meta_path)
+    except IndexNotFoundError:
+        # Expected, common case: user hasn't uploaded anything yet for this
+        # session. Typed 404 so the frontend can show an inline message
+        # instead of a generic failure.
+        raise HTTPException(
+            status_code=404,
+            detail="No indexed content found for this user. Upload a file or paste text first.",
+        )
+    except RuntimeError as e:
+        # retrieve_relevant_chunks' own "not found" guard — defensive, since
+        # load_index_from_supabase_if_needed should already have raised above.
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"/graph-data failed while loading/retrieving for {user_id}: {e}")
+        raise HTTPException(status_code=503, detail="Could not load your index. Please try again.")
+
     concepts = cluster_chunks(retrieved, min_cluster_size=3)
     layout = project_chunks_and_centroids(concepts)
     edges = compute_edges(concepts, top_n=3)
     directed = compute_directed_edges(concepts)
     cleanup_user_vectorstore(user_id)
-    # print(layout)
-    # print(edges)
-    #print(directed)
+
     return {
         "intent": intent,
         "num_concepts": len(concepts),

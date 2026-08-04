@@ -17,6 +17,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
   const [isClearing, setIsClearing] = useState(false);
   const [isTextUploading, setIsTextUploading] = useState(false);
   const [indexingQueued, setIndexingQueued] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const showQueuedBadge = () => {
     setIndexingQueued(true);
@@ -26,6 +27,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
   const handleIndexFiles = async () => {
   if (uploadedFiles.length === 0 || isUploading) return;
   setIsUploading(true);
+  setErrorMessage(null);
 
   try {
     // Upload all files in parallel — backend returns instantly (background task)
@@ -49,7 +51,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
     showQueuedBadge();
   } catch (error) {
     console.error("Error uploading files:", error);
-    alert("There was an error queuing one or more files for indexing.");
+    setErrorMessage("There was an error queuing one or more files for indexing.");
   } finally {
     setIsUploading(false);
   }
@@ -127,6 +129,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
     if (!trimmedText || isTextUploading) return;
 
     setIsTextUploading(true);
+    setErrorMessage(null);
 
     try {
       const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload-text`, {
@@ -151,7 +154,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
       showQueuedBadge();
     } catch (error) {
       console.error("Error uploading text:", error);
-      alert("There was an error processing the pasted text.");
+      setErrorMessage("There was an error processing the pasted text.");
     } finally {
       setIsTextUploading(false);
     }
@@ -166,6 +169,18 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
 
   return (
     <div className="w-full max-w-2xl mx-auto">
+      {errorMessage && (
+        <div className="mb-6 flex items-start justify-between gap-4 rounded-lg border border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-red-200">
+          <span>{errorMessage}</span>
+          <button
+            onClick={() => setErrorMessage(null)}
+            className="text-red-200/70 hover:text-red-100"
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {/* Tab Navigation */}
       <div className="flex mb-6 bg-white/10 backdrop-blur-md rounded-lg p-1">
         <button

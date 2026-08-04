@@ -34,11 +34,25 @@ download_nltk_data()
 
 app = FastAPI(title="Demistify API", version="1.0.0")
 
-# CORS — allow all origins so Vercel frontend can call this
+# CORS. allow_origins=["*"] combined with allow_credentials=True is
+# spec-invalid (browsers reject the wildcard when credentials are allowed,
+# and Starlette works around it by reflecting the request's Origin header
+# back verbatim — which in practice means "any site may make credentialed
+# requests," exactly what an allowlist exists to prevent). The frontend never
+# sends credentials (no `credentials: 'include'` on any fetch call — auth is
+# passed as a plain user_id in the body/query, not a cookie), so credentials
+# aren't needed; default to the local dev origin, override via env for a
+# deployed frontend.
+_allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

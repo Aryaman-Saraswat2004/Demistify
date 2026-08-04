@@ -28,8 +28,14 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  // No signInUrl/signUpUrl: the app never routes to a dedicated sign-in page.
+  // Auth is handled entirely by the modal <SignInButton>/<SignUpButton> on the
+  // landing page, so Clerk's default (no redirect target) is correct. Setting
+  // signInUrl='/signIn' here previously pointed at a route that was never
+  // created — middleware's auth.protect() would redirect there and 404 for
+  // anyone hitting /dashboard while signed out.
   return (
-    <ClerkProvider signInUrl='/signIn' signUpUrl='/signUp' afterSignOutUrl='/'>
+    <ClerkProvider afterSignOutUrl='/'>
       <html lang="en">
         <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
           {children}

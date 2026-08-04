@@ -5,9 +5,12 @@ import uuid
 import pickle
 import os
 import shutil
-from core.supabase import supabase
+import logging
+from core.supabase import supabase, SUPABASE_ENABLED
 from core.models import get_embedder
 from filelock import FileLock
+
+logger = logging.getLogger(__name__)
 
 # Path to save index and metadata
 INDEX_PATH = "vectorstore/index.faiss"
@@ -81,11 +84,22 @@ def build_or_update_index(embeddings, chunks, user_id: str):
     return len(embeddings), index_path, meta_path
 
 
+class IndexNotFoundError(Exception):
+    """Raised when no index exists for a user, locally or (if enabled) remotely.
+
+    A typed exception so callers (routers) can return a clean 404 instead of
+    letting a raw network/IO error bubble up as an opaque 500.
+    """
+
+
 def clear_vectorstore(user_id: str):
     # Local deletion
     local_path = os.path.join("vectorstore", user_id)
     if os.path.exists(local_path):
         shutil.rmtree(local_path)
+
+    if not SUPABASE_ENABLED:
+        return True
 
     # Supabase deletion (optional if remote storage used)
     bucket = supabase.storage.from_("faiss-indexes")
@@ -95,7 +109,7 @@ def clear_vectorstore(user_id: str):
         bucket.remove(paths_to_delete)
         return True
     except Exception as e:
-        print(f"[ERROR] Supabase deletion failed: {e}")
+        logger.error(f"Supabase deletion failed for {user_id}: {e}")
         return False
 
 def load_index_from_supabase_if_needed(user_id: str):
@@ -107,19 +121,37 @@ def load_index_from_supabase_if_needed(user_id: str):
     if os.path.exists(index_path) and os.path.exists(meta_path):
         return index_path, meta_path
 
+    if not SUPABASE_ENABLED:
+        # Local mode: there is nowhere else to look. Fail clearly instead of
+        # trying to reach a Supabase client that doesn't exist.
+        raise IndexNotFoundError(
+            f"No index found for user '{user_id}'. Upload content first."
+        )
+
     os.makedirs(user_dir, exist_ok=True)
     bucket = supabase.storage.from_("faiss-indexes")
-    
-    # Download from Supabase
+
+    try:
+        # Download from Supabase
+        index_bytes = bucket.download(f"{user_id}/index.faiss")
+        meta_bytes = bucket.download(f"{user_id}/meta.pkl")
+    except Exception as e:
+        raise IndexNotFoundError(
+            f"No index found for user '{user_id}' locally or in Supabase."
+        ) from e
+
     with open(index_path, "wb") as f:
-        f.write(bucket.download(f"{user_id}/index.faiss"))
+        f.write(index_bytes)
 
     with open(meta_path, "wb") as f:
-        f.write(bucket.download(f"{user_id}/meta.pkl"))
+        f.write(meta_bytes)
 
-    return index_path, meta_path    
+    return index_path, meta_path
 
 def save_index_to_supabase(user_id: str, index_path: str, meta_path: str):
+    if not SUPABASE_ENABLED:
+        return
+
     folder = f"{user_id}/"
     bucket = supabase.storage.from_("faiss-indexes")
 
