@@ -20,29 +20,6 @@ router = APIRouter()
 
 META_PATH = "vectorstore/meta.pkl"
 
-@router.post("/query")
-async def handle_query(user_query: str):
-    intent = classify_prompt(user_query)
-    # Adjust top_k depending on intent
-    top_k = 10
-
-    retrieved = retrieve_relevant_chunks(user_query, intent, top_k=top_k)
-    concepts = cluster_chunks(retrieved, min_cluster_size=3)
-    return {
-        "intent": intent,
-        "concepts": [
-            {
-                "concept_id": c["concept_id"],
-                "label": c["label"],
-                "doc_type_distribution": get_doc_type_distribution(c["chunks"]),
-                "chunks": c["chunks"],
-                "num_chunks": len(c["chunks"])
-            } for c in concepts
-        ],
-        "num_chunks": len(retrieved),
-        "num_concepts": len(concepts)
-    }
-
 class QueryInput(BaseModel):
     user_id: str
     user_query: str

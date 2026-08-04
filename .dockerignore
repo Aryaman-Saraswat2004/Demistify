@@ -36,3 +36,6 @@ start.py
 # Logs
 *.log
 /tmp/
+
+# Model artefacts
+*.pkl

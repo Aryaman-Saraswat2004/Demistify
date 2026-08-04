@@ -4,12 +4,6 @@ from collections import defaultdict
 from core.models import get_embedder, get_kw_model
 import re
 
-def split_camel_pascal(name):
-    """Split CamelCase or PascalCase into separate words."""
-    return re.sub(r'(?<!^)(?=[A-Z])', ' ', name)
-
-import re
-
 def split_identifier(name):
     """Split CamelCase, PascalCase, snake_case, and numeric parts."""
     # Split on underscores first

@@ -275,35 +275,6 @@ def process_code_zip(zip_bytes: bytes, source: str):
 
     return chunks
 
-def process_code_zip_file(zip_path: str, source: str):
-    chunks = []
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-            zip_ref.extractall(tmpdir)
-
-        for root, dirs, files in os.walk(tmpdir):
-            dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith('.')]
-
-            for file in files:
-                if file.endswith((".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".cpp", ".asm", ".json")) and not file.endswith((".min.js", ".bundle.js")):
-                    filepath = os.path.join(root, file)
-                    if os.path.getsize(filepath) > 500 * 1024:
-                        continue
-
-                    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-                        code = f.read()
-
-                    file_source = file
-
-                    if file.endswith(".py"):
-                        chunks.extend(extract_python_chunks(code, file, file_source))
-                    elif file.endswith((".js", ".ts")):
-                        chunks.extend(extract_js_ts_chunks(code, file, file_source))
-                    else:
-                        chunks.extend(fallback_chunker(code, file, file_source))
-
-    return chunks
 
 def process_markdown(text: str, source: str):
     chunks = []
