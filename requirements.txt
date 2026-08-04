@@ -16,4 +16,3 @@ filelock
 requests
 umap-learn
 keybert
-keyphrase-vectorizers

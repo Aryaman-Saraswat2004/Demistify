@@ -4,24 +4,37 @@ from routers import upload, query
 import nltk
 from dotenv import load_dotenv
 import os
+
 os.environ["TRANSFORMERS_NO_TF"] = "1"
 
 load_dotenv()
+
 def download_nltk_data():
     try:
         nltk.data.find("tokenizers/punkt_tab")
     except LookupError:
         nltk.download("punkt_tab")
+    try:
+        nltk.data.find("tokenizers/punkt")
+    except LookupError:
+        nltk.download("punkt")
+
 download_nltk_data()
 
-app = FastAPI()
-# CORS setup
+app = FastAPI(title="Demistify API", version="1.0.0")
+
+# CORS — allow all origins so Vercel frontend can call this
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Frontend origin
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 app.include_router(upload.router)
 app.include_router(query.router)
+
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "Demistify Backend"}
