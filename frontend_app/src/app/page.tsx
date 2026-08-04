@@ -158,11 +158,8 @@ function App() {
                 onClick={() => router.push('/dashboard')}
                 className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white px-8 py-4 rounded-lg text-lg font-semibold transition-all transform hover:scale-105 shadow-lg hover:shadow-purple-500/25 flex items-center gap-2"
               >
-                Go to Dashboard
+                Get Started Free
                 <ArrowRight size={20} />
-              </button>
-              <button className="border-2 border-slate-600 hover:border-slate-500 text-slate-300 hover:text-white hover:bg-slate-800/50 px-8 py-4 rounded-lg text-lg font-semibold transition-all">
-                Watch Demo
               </button>
             </div>
           </div>
