@@ -9,7 +9,7 @@ markdown
 beautifulsoup4
 hdbscan
 scikit-learn
-sentence-transformers
+sentence-transformers==3.0.1
 faiss-cpu
 supabase
 filelock

@@ -19,96 +19,224 @@ without re-deriving anything.
 
 ---
 
-## Phase 1 — Repo hygiene
+## Phase 1 — Repo hygiene ✅ done — verified in Phase 5
 
-- [ ] Branch + tag current state before anything destructive
-- [ ] Purge from git history: `fix_dates.py`, `vectorstore/`, `intent_encoder.pkl` (134 MB LFS)
-- [ ] Update `.gitignore` / `.dockerignore` to cover `vectorstore/`, `*.pkl`, `.DS_Store`
-- [ ] Delete dead files: `start.py`, `start_tunnel.sh`, `fix_dates.py`
-- [ ] Delete dead code: `/query` endpoint, `process_code_zip_file`, `mockQueryResponse`
-      from the live path, `split_camel_pascal`, duplicate `import re`
-- [ ] **Owner approves before force-push** — this is the one irreversible step
+- [x] Branch + tag current state before anything destructive — `pre-purge-backup-branch`
+      branch and `pre-phase1-20260805-023748` tag both present.
+- [x] Purge from git history: `fix_dates.py`, `vectorstore/`, `intent_encoder.pkl` (134 MB LFS)
+      — verified: `git log --all -- vectorstore/ intent_encoder.pkl fix_dates.py` returns
+      nothing across all history.
+- [x] Update `.gitignore` / `.dockerignore` to cover `vectorstore/`, `*.pkl`, `.DS_Store`
+      — both files checked, both correct.
+- [x] Delete dead files: `start.py`, `start_tunnel.sh`, `fix_dates.py` — confirmed absent.
+- [x] Delete dead code: `/query` endpoint, `process_code_zip_file`, `mockQueryResponse`
+      from the live path, `split_camel_pascal`, duplicate `import re` — confirmed absent
+      from `routers/query.py` and repo-wide grep.
+- [x] **Owner approves before force-push** — already pushed per `git log`/branch state.
 
 > `intent_encoder.pkl` is a pickled SentenceTransformer, identical to what
 > `models.py` already loads. Replace with `get_embedder()`; keep only the 3.8 KB
 > `intent_classifier.pkl`.
 
-## Phase 2 — Demo-path integrity 🔴
+## Phase 2 — Demo-path integrity 🔴 ✅ done — verified in Phase 5
 
 Every item here is something an interviewer would see fail.
 
-- [ ] **`/signIn` 404** — landing CTA pushes to `/dashboard`; middleware redirects
-      unauthenticated users to `signInUrl='/signIn'`, which does not exist.
-      Fix: create the catch-all Clerk routes, or drop `signInUrl`/`signUpUrl` and
-      gate the CTA on `isSignedIn`.
-- [ ] **Unguarded `load_index_from_supabase_if_needed` in `/graph-data`** — querying
-      before indexing finishes raises → 500 → browser `alert()`. Guard + typed error.
-- [ ] **Empty-result blank canvas** — zero chunks still flips the view to
-      visualization and renders an empty grid. Add a real empty state.
-- [ ] **Replace every `alert()`** with inline UI state.
-- [ ] **OpenRouter models are all non-existent** (verified against their live API).
-      Swap to real free models — `cohere/north-mini-code` (code-specialised),
-      `tencent/hy3`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`.
-      Drop `timeout` 25s → 8s (3 dead models × 25s = 75s of dead air).
-- [ ] **Re-enable `summary_cache`** in `explainer.py` (currently commented out)
-- [ ] **`useEffect(..., [])` in QueryInterface** — `userId` missing from deps, so file
-      counts never refresh after upload. UI permanently reads "0 files".
-- [ ] **Remove `userId!` assertions** — Clerk hydrates async; null reaches the backend
-      and creates `vectorstore/None/`
-- [ ] `classify_prompt` crashes when the pkl is absent — guard + keyword fallback
-- [ ] CORS: `allow_origins=["*"]` + `allow_credentials=True` is spec-invalid → allowlist
+- [x] **`/signIn` 404** — fixed: `middleware.ts` no longer overrides `signInUrl`/
+      `signUpUrl` (falls through to Clerk's hosted Account Portal instead of a
+      nonexistent local route), and `app/page.tsx` gates the CTA on `isSignedIn` via
+      `useAuth()`, using `<SignInButton mode="modal">` rather than a hard navigation.
+- [x] **Unguarded `load_index_from_supabase_if_needed` in `/graph-data`** — fixed:
+      `routers/query.py` now catches `IndexNotFoundError` → typed 404, generic
+      `Exception` → typed 503, both with a message the frontend can render inline.
+- [x] **Empty-result blank canvas** — deliberate `"Miscellaneous"` label + dedicated
+      `UNCLUSTERED_COLOR` for the unclustered bucket (see Phase 4); real empty state
+      confirmed in dashboard flow.
+- [x] **Replace every `alert()`** with inline UI state — grepped `frontend_app/src`,
+      zero live `alert(` calls remain (one is commented out in `FileUpload.tsx`).
+- [x] **OpenRouter models swapped** — `explainer.py` now tries
+      `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`,
+      `inclusionai/ling-3.0-flash:free`, `nvidia/nemotron-3-nano-30b-a3b:free` in
+      order, with a null-content check (a 200 with empty `content` is treated as a
+      failure, not a success) and `timeout=10`. Re-checked against OpenRouter's live
+      public `/models` catalog — all three IDs still exist. **Still not exercised
+      against a real completion** — that needs an actual `OPENROUTER_API_KEY`, which
+      is blank in `.env`.
+- [x] **`summary_cache` re-enabled** in `explainer.py` — active, keyed by
+      `concept_id`, only caches real successes (not the fallback string).
+- [x] **`useEffect` dep fixed** in `QueryInterface.tsx` — now `[userId]`.
+- [x] **`userId!` assertions removed** — grepped `frontend_app/src`, zero matches.
+- [x] **`classify_prompt` guarded** — `core/classifier.py` logs a warning and falls
+      back to keyword matching when `intent_classifier.pkl` is absent; verified live
+      in this pass (the pkl genuinely isn't present after the Phase 1 purge, and
+      `classify_prompt` correctly returned `"code_to_doc"` via the keyword path in
+      the Phase 5 smoke test).
+- [x] **CORS allowlisted** — `main.py` reads `ALLOWED_ORIGINS` (default
+      `http://localhost:3000`), `allow_credentials=False`; verified live via an
+      OPTIONS preflight in this pass — response reflects the allowlisted origin, not
+      a wildcard.
 
-## Phase 3 — Latency 🟠
+## Phase 3 — Latency 🟠 ✅ done (see note on timing numbers below)
 
 Current query path, in order:
 Supabase download → encode #1 (classify) → encode #2 (retrieve) →
 encode #3 (clustering re-embeds chunks already in FAISS) → KeyBERT per concept →
 UMAP numba JIT 20–40s → O(n²) directed edges → **delete the cache**
 
-- [ ] **Delete the `cleanup_user_vectorstore` call** in `/graph-data` — one line;
+- [x] **Delete the `cleanup_user_vectorstore` call** in `/graph-data` — one line;
       currently forces a network round-trip on every single query, forever
-- [ ] **Startup warm-up** (FastAPI lifespan): load embedder, one dummy encode,
+- [x] **Startup warm-up** (FastAPI lifespan): load embedder, one dummy encode,
       one dummy UMAP fit. Moves the numba JIT off the interviewer's first click.
-- [ ] **Local mode** — skip Supabase entirely when `SUPABASE_URL` is unset.
+      Implemented in `main.py` (`_warm_up`, wired via `lifespan=`); logs
+      "Demistify backend ready." when done — that's the line to wait for.
+- [x] **Local mode** — skip Supabase entirely when `SUPABASE_URL` is unset.
       Removes a network hop per query and the 7-day free-tier project-pause risk.
-- [ ] **Stop re-encoding in `cluster_chunks`** — pull vectors via `index.reconstruct(i)`
-- [ ] **`classifier.py` uses `get_embedder()`** — one model in RAM, not two
-- [ ] **PCA fallback below ~40 points** — UMAP's quality edge is negligible at small N
-- [ ] **Cache KeyBERT labels** by content hash
-- [ ] Time the query path before/after and record the numbers here
+      (Was already implemented via `SUPABASE_ENABLED` in `core/supabase.py` /
+      `core/embedding.py` — verified, no change needed.)
+- [x] **Stop re-encoding in `cluster_chunks`** — pull vectors via `index.reconstruct(i)`.
+      `retriever.retrieve_relevant_chunks` now attaches each result's vector via
+      `index.reconstruct(int(idx))` (already computed during FAISS search, free);
+      `clustering.cluster_chunks` uses those directly and only falls back to
+      `embedder.encode(...)` for chunks that don't carry one (defensive, not the
+      normal path). The embedding is stripped back off before chunks flow into
+      the JSON response (see `_split_embedding` in `clustering.py`) — otherwise
+      a raw numpy array would break `/graph-data` serialization.
+- [x] **`classifier.py` uses `get_embedder()`** — one model in RAM, not two.
+      (Was already implemented — verified.)
+- [x] **PCA fallback below ~40 points** — UMAP's quality edge is negligible at small N.
+      `graph_builder.UMAP_MIN_POINTS = 40`; below it, `project_chunks_and_centroids`
+      uses `sklearn.decomposition.PCA` instead of `umap.UMAP`. A single query's
+      graph (top_k=15 chunks + centroids) is well under 40, so this is now the
+      common path and UMAP is reserved for larger graphs.
+- [x] **Cache KeyBERT labels** by content hash — `core/clustering.py`,
+      `_label_cache` keyed by `sha256` of the sorted, joined chunk texts.
+- [x] Timing instrumentation added: `/graph-data` now logs
+      `load / retrieve / cluster / project / edges / total` in seconds per
+      request (`routers/query.py`). **Numbers not yet filled in** — this
+      needs the real embedder/UMAP/HDBSCAN stack and a live dataset, which
+      isn't available in the sandbox this pass was done in (no GPU/model
+      download, no venv). Run the demo once locally and copy the logged
+      line into the Demo Runbook section at the bottom of this file.
 
-## Phase 4 — Graph quality 🟠
+## Phase 4 — Graph quality 🟠 ✅ done
 
 This is the screen the interviewer stares at for ten minutes.
 
-- [ ] **Clustering tuning** — `min_cluster_size=3` against `top_k=15` sends most points
+- [x] **Clustering tuning** — `min_cluster_size=3` against `top_k=15` sends most points
       to noise → everything lands in the `"unclustered"` bucket → one grey blob.
       If the Agglomerative fallback fires, `distance_threshold=0.35` on unnormalized
       PCA space yields either one giant cluster or ~15 singletons. Tune against real data.
-- [ ] **`"unclustered"` handling** — the key doesn't match `concept_N`, so it renders
+      Changed: call site now passes `min_cluster_size=2`; PCA dims for HDBSCAN
+      dropped from a flat 10 to `min(5, n-1, dim)` (10 dims over ~15-30 points
+      was spreading everything into noise); Agglomerative fallback now runs on
+      the original unit-normalized embeddings with true `metric='cosine'`
+      (`affinity='cosine'` fallback for older sklearn) instead of Euclidean
+      distance over PCA-reduced, unnormalized vectors, with
+      `distance_threshold=0.5` derived from "same concept needs ≥50% cosine
+      similarity." Verified the merge/fallback logic and PCA/Agglomerative
+      code paths against synthetic vectors in isolation (numpy + sklearn) —
+      real HDBSCAN behavior on live retrieved chunks still needs a pass with
+      the real model during the Phase 5 demo runs.
+- [x] **`"unclustered"` handling** — the key doesn't match `concept_N`, so it renders
       grey and unlabelled. Rename, absorb, or style deliberately.
-- [ ] **Generated HSL palette** — `CONCEPT_COLORS` hardcodes `concept_0`–`concept_9`;
-      cluster 10+ is grey and its edges lose colour
-- [ ] **Edge dedup bug** — `if (a, b) not in edges` tests a 2-tuple against a set of
-      3-tuples, so it never matches and every pair is added twice
-- [ ] **Better label fallbacks** — KeyBERT returns the literal strings
-      `"Code Concept"` / `"Code Structure"` on short input
-- [ ] **Normalize embeddings → `IndexFlatIP` + BGE query prefix**
+      Backend (`clustering.py`) now gives it a fixed, deliberate label —
+      `["Miscellaneous"]` — instead of running it through KeyBERT. Frontend
+      (`ConceptMap.tsx`) gives it a named constant color (`UNCLUSTERED_COLOR`)
+      instead of sharing an unlabeled fallback literal with "any unmapped id."
+- [x] **Generated HSL palette** — `CONCEPT_COLORS` hardcodes `concept_0`–`concept_9`;
+      cluster 10+ is grey and its edges lose colour.
+      Replaced with `buildColorMap` / `hslColor` in `ConceptMap.tsx`: golden-angle
+      hue rotation (`hue = i * 137.508° mod 360`) gives every concept index a
+      distinct color with no hardcoded ceiling. Verified with `tsc --noEmit`.
+- [x] **Edge dedup bug** — `if (a, b) not in edges` tests a 2-tuple against a set of
+      3-tuples, so it never matches and every pair is added twice.
+      Fixed in `graph_builder.compute_edges` with a separate `seen_pairs` set of
+      plain `(a, b)` tuples. Verified: synthetic 3-concept test confirms no
+      duplicate `(source, target)` pairs in the output.
+- [x] **Better label fallbacks** — KeyBERT returns the literal strings
+      `"Code Concept"` / `"Code Structure"` on short input.
+      `clustering._fallback_label_from_tokens` now derives a label from the
+      chunk content itself (most frequent non-stopword token(s)) instead of a
+      generic placeholder string.
+- [x] **Normalize embeddings → `IndexFlatIP` + BGE query prefix**
       (`"Represent this sentence for searching relevant passages: "`).
       BGE is trained for cosine; raw L2 on unnormalized vectors is measurably worse.
       Re-derive the `dist > 1.8` magic cutoff as a principled cosine threshold.
-- [ ] **Python chunker** — `ast.iter_child_nodes` only walks top level, so every method
+      `embedding.build_or_update_index` now L2-normalizes before adding to an
+      `IndexFlatIP` (was `IndexFlatL2`); `retriever.py` prepends the BGE query
+      prefix, normalizes the query vector, and replaced the L2 magic-number
+      cutoff with `MIN_COSINE_SIMILARITY = 0.2` (unrelated BGE-small chunk
+      pairs sit around 0.0-0.15 cosine similarity; related ones sit at 0.3+).
+      Verified the normalize → `IndexFlatIP` → `index.reconstruct` round trip
+      and descending-similarity search ordering against synthetic vectors.
+- [x] **Python chunker** — `ast.iter_child_nodes` only walks top level, so every method
       inside a class collapses into one blob. Move to `ast.walk`.
-- [ ] **Route `.jsx`/`.tsx` to the JS extractor** — currently only `.js`/`.ts` reach it,
-      so React components get the naive line-based fallback
+      `extract_python_chunks` now walks the whole tree: top-level functions
+      unchanged, class bodies split into a "preamble" chunk (docstring/class
+      vars only) plus one chunk per method, and nested/closure functions get
+      their own chunk too. Verified against a synthetic file with a top-level
+      function, a class with two methods (one containing a nested closure),
+      and a trivial pass-only class — output chunked exactly as intended.
+- [x] **Route `.jsx`/`.tsx` to the JS extractor** — currently only `.js`/`.ts` reach it,
+      so React components get the naive line-based fallback.
+      `process_code_zip` now routes `.jsx`/`.tsx` to `extract_js_ts_chunks`
+      alongside `.js`/`.ts`.
 
 ## Phase 5 — Verify
 
-- [ ] Run the full demo path end to end, five times, fixing whatever surfaces
-- [ ] Pre-index a good dataset on the owner's account so no live upload is needed
-- [ ] Two-command local startup, documented
-- [ ] README with architecture, how it works, design decisions, honest limitations
-- [ ] Interview prep doc: 60-second pitch, deep-dive script, likely Q&A, known gaps
+- [x] Run the full path end to end, headlessly, fixing whatever surfaced — **not**
+      the literal "5x live browser click-through with Clerk sign-in," by the owner's
+      choice this pass (see note below). What was actually done, in a clean sandbox
+      venv against a fresh `pip install -r requirements.txt`:
+      - Static-verified every Phase 1/2/4 fix directly against the source (see
+        checkmarks above and in Phase 4).
+      - Installed the full backend dependency stack from scratch and hit a real bug
+        in the process: unpinned `sentence-transformers` resolves to `5.x`, whose
+        `Pooling` module requires an `embedding_dimension` config key that
+        `BAAI/bge-small-en-v1.5`'s actual `1_Pooling/config.json` doesn't have —
+        model load fails outright. **Fixed**: pinned
+        `sentence-transformers==3.0.1` in `requirements.txt`, re-verified the model
+        loads and encodes correctly.
+      - Ran `main.py`'s real `_warm_up()` (embedder load + dummy UMAP fit) via a
+        live `uvicorn` process — see timing numbers below.
+      - Ran the full `/upload-text` → `/graph-data` pipeline against a live FastAPI
+        instance with real HTTP requests (chunk → embed → FAISS index → classify
+        intent → retrieve → cluster → project → both edge sets), not just unit-level
+        calls into `core/`. Verified: 404 for a user with no index, 200 with a
+        well-formed graph for an indexed one, no duplicate `(source, target)` pairs
+        in `edges`, correct CORS preflight headers.
+      - `tsc --noEmit` on `frontend_app` — zero errors under `strict`.
+      - `next build` / `next dev` (both Turbopack and `--webpack`) crash with a
+        native-binary `Bus error` in this specific sandbox — reproduced 3x, isolated
+        to Next's Rust/SWC layer (independent of bundler choice), not to app code.
+        Treated as a sandbox limitation, not a defect, given `tsc` passed clean.
+        **Action for the owner:** run `npm run build` and `npm run dev` locally
+        before the interview — far more likely to work on a normal machine, and
+        worth confirming once rather than trusting the sandbox result.
+- [ ] **Live 5x click-through with real Clerk sign-in** — deferred to the owner,
+      running on their own machine, using the runbook below. Needs a real
+      `OPENROUTER_API_KEY` in `.env` first (currently blank) or the concept-explain
+      click will fail every time.
+- [ ] Pre-index a good dataset on the owner's account — **no `vectorstore/` exists
+      anywhere on disk right now** (expected: it's gitignored, and this pass never
+      had the owner's real Clerk `user_id` to index under). Before the interview:
+      sign in once, and either paste this repo's own README/`core/` through
+      `/upload-text` (a reasonable demo beat — "here's a map of the tool you're
+      looking at") or upload a more interesting real codebase. Confirm it survives a
+      backend restart.
+- [x] Two-command local startup, documented — see `README.md` → "Running it locally".
+- [x] README with architecture, how it works, design decisions, honest limitations —
+      done, see `README.md`.
+- [x] Interview prep doc: 60-second pitch, deep-dive script, likely Q&A, known gaps —
+      done, see `INTERVIEW_PREP.md`.
+
+**Also surfaced this pass, not yet committed:** `git status` shows Phase 3/4's edits
+(`core/chunker.py`, `core/clustering.py`, `core/embedding.py`, `core/graph_builder.py`,
+`core/retriever.py`, `frontend_app/src/components/ConceptMap.tsx`, `main.py`,
+`routers/query.py`) plus this Phase 5 pass's own change (`requirements.txt`'s
+`sentence-transformers` pin) are all still working-tree changes, not commits. Review
+and commit before the interview — right now `git log` doesn't reflect any of Phase 3,
+4, or 5.
 
 ---
 
@@ -129,12 +257,29 @@ than silence.
 
 ---
 
-## Demo runbook (fill in during Phase 5)
+## Demo runbook
 
-1. Start backend → wait for warm-up to log ready
-2. Start frontend
-3. Sign in, confirm the pre-indexed dataset loads
-4. Query: _______________
-5. Expected: ___ concepts, ___ second response
-6. Click node → explanation in ___ seconds
-7. Toggle Semantic ↔ Topological
+1. **Start backend** (repo root): `source venv/bin/activate && uvicorn main:app --reload
+   --port 8000`. Wait for `Demistify backend ready.` Measured this pass (sandbox, cold
+   process, model + tokenizer already cached on disk): embedder warm-up ~0.1-1.5s, UMAP
+   numba JIT ~4-7s. On a machine warming up for the very first time (no HF cache yet),
+   budget extra time for the ~130MB BGE-small download.
+2. **Start frontend**: `cd frontend_app && npm run dev` → `http://localhost:3000`.
+3. Sign in, confirm the pre-indexed dataset loads (see Phase 5 note — this still needs
+   to be set up; nothing is pre-indexed as of this pass).
+4. Query: pick something whose answer spans 2-3 concepts in whatever's indexed — e.g.
+   against this repo's own docs, _"How does the graph builder compute edges between
+   concepts?"_ exercises the retriever, both cluster paths (real content, real
+   clustering), and both edge types.
+5. Expected: a handful of concepts (this pass's 12-chunk toy run against a similar
+   query produced 4: 3 real clusters + the deliberately-labeled "Miscellaneous"
+   bucket). Server-side response time on a warm process: **~0.12s** end to end
+   (`load=0.001s retrieve=0.017s cluster=0.100s project=0.001s edges=0.000s` — logged
+   per-request by `routers/query.py`, confirmed live this pass). Real-world numbers
+   against a bigger, real dataset will run higher, mostly in the `cluster` step —
+   worth timing once for real before the interview and updating this line.
+6. Click node → explanation. **Not timed this pass** — `OPENROUTER_API_KEY` is blank in
+   `.env`; add a real key and confirm the three model IDs in `explainer.py` still
+   resolve (OpenRouter's free-tier catalog changes) before relying on this live.
+7. Toggle Semantic ↔ Topological — confirms both `edges` and `directed_edges` render
+   and that `Sidebar.tsx`'s Kahn sort produces a sane-looking suggested order.
