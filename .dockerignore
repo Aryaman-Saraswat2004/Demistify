@@ -1,0 +1,38 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Frontend (not needed for backend deployment)
+frontend_app/
+
+# Local vectorstore data (user data, not code)
+vectorstore/
+
+# Local env file (secrets go in HF Space settings)
+.env
+.env.local
+
+# Git and IDE
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# macOS
+.DS_Store
+
+# Scripts not needed in container
+fix_dates.py
+start_tunnel.sh
+start.py
+
+# Logs
+*.log
+/tmp/

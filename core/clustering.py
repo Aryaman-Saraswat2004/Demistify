@@ -1,7 +1,7 @@
 import hdbscan
 from sklearn.decomposition import PCA
 from collections import defaultdict
-from core.models import get_embedder, get_kw_model, get_vectorizer
+from core.models import get_embedder, get_kw_model
 import re
 
 def split_camel_pascal(name):
@@ -58,7 +58,6 @@ def clean_code_text_keep_comments(text):
 
 def extract_keywords(texts, top_n=3):
     kw_model = get_kw_model()
-    vectorizer = get_vectorizer()
 
     cleaned_texts = [clean_code_text_keep_comments(t) for t in texts]
     joined_text = " ".join(cleaned_texts).strip()
@@ -69,7 +68,6 @@ def extract_keywords(texts, top_n=3):
     try:
         keywords = kw_model.extract_keywords(
             joined_text,
-            vectorizer=vectorizer,
             top_n=top_n,
             stop_words='english'
         )
