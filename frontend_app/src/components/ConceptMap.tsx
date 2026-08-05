@@ -186,6 +186,33 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
 
   const edges = viewMode === 'semantic' ? graphData.edges : graphData.directed_edges;
 
+  /**
+   * The two edge sets carry weights on completely different scales, so they
+   * cannot share a stroke-width formula:
+   *   - `edges` (semantic): cosine similarity, bounded [0, 1].
+   *   - `directed_edges` (reading order): a raw chunk-index delta — an
+   *     unbounded positive integer that grows with document length.
+   * Applying the semantic formula (`weight * 2.5`) to a directed weight of 26
+   * produced a 65px stroke on a 1400px canvas — a slab across the graph
+   * rather than an edge. Normalizing each mode against its own observed range
+   * keeps both readable and keeps relative weight visible within a mode.
+   */
+  const MIN_STROKE = 1.5;
+  const MAX_STROKE = 5;
+  const weightExtent = useMemo(() => {
+    const ws = edges.map(e => e.weight).filter(w => Number.isFinite(w));
+    if (!ws.length) return { lo: 0, hi: 1 };
+    const lo = Math.min(...ws);
+    const hi = Math.max(...ws);
+    return { lo, hi: hi > lo ? hi : lo + 1 };
+  }, [edges]);
+
+  const strokeWidthFor = (weight: number) => {
+    if (!Number.isFinite(weight)) return MIN_STROKE;
+    const t = (weight - weightExtent.lo) / (weightExtent.hi - weightExtent.lo);
+    return MIN_STROKE + clamp(t, 0, 1) * (MAX_STROKE - MIN_STROKE);
+  };
+
   return (
     <div className="h-full bg-slate-900/50 relative select-none">
 
@@ -284,7 +311,7 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
             const sp = toSVG(src.x, src.y);
             const tp = toSVG(tgt.x, tgt.y);
             const strokeColor = colorMap[edge.source] || UNCLUSTERED_COLOR;
-            const sw = Math.max(1.2, edge.weight * 2.5);
+            const sw = strokeWidthFor(edge.weight);
 
             if (viewMode === 'topological') {
               const dx = tp.x - sp.x;

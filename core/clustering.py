@@ -2,7 +2,7 @@ import hashlib
 import hdbscan
 import numpy as np
 from sklearn.decomposition import PCA
-from collections import defaultdict, Counter
+from collections import Counter
 from core.models import get_embedder, get_kw_model
 import re
 
@@ -162,14 +162,12 @@ def cluster_chunks(chunks, min_cluster_size=2):
 
         texts = [chunk["content"] for chunk in clean_chunks]
         label = extract_keywords(texts)
-        doc_type_pos = compute_avg_doc_position(clean_chunks)
 
         return [{
             "concept_id": "concept_0",
             "label": label,
             "chunks": clean_chunks,
             "embeddings": [e.tolist() for e in original_embeddings],
-            "doc_type_position": doc_type_pos
         }]
 
     # Reduce dimensions only for clustering. Keep this small (<=5): with the
@@ -231,31 +229,19 @@ def cluster_chunks(chunks, min_cluster_size=2):
             label = ["Miscellaneous"]
         else:
             label = extract_keywords([c["content"] for c in group["chunks"]])
-        doc_type_pos = compute_avg_doc_position(group["chunks"])
         concept_nodes.append({
             "concept_id": concept_id,
             "label": label,
             "chunks": group["chunks"],
             "embeddings": [e.tolist() for e in group["embeddings"]],
-            "doc_type_position": doc_type_pos
         })
 
     return concept_nodes
 
-def compute_avg_doc_position(chunks):
-    positions = defaultdict(list)
-
-    for c in chunks:
-        doc_type = c["doc_type"]
-        if doc_type == "pdf" and "page" in c:
-            positions["pdf"].append(c["page"])
-        elif doc_type == "readme":
-            positions["readme"].append(c.get("index", 0))  # we'll assign `index` when chunking
-        elif doc_type == "text":
-            positions["text"].append(c.get("index", 0))  # same here
-
-    avg_pos = {}
-    for k, vals in positions.items():
-        avg_pos[k] = sum(vals) / len(vals) if vals else None
-
-    return avg_pos
+# Removed: compute_avg_doc_position / the "doc_type_position" field it fed.
+# It was computed for every concept on every query and read by nothing --
+# not graph_builder, not the routers, not the frontend. Reading order is
+# derived in graph_builder.compute_directed_edges straight from each chunk's
+# `index`, which is the real source of truth; this was a parallel, unused,
+# and quietly incomplete version of the same idea (it silently ignored
+# doc_type == "code" entirely).

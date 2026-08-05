@@ -133,7 +133,29 @@ def project_chunks_and_centroids(concepts: List[Dict]) -> Dict:
         "centroids": centroid_points
     }
 
-def compute_edges(concepts, top_n=3, similarity_threshold=0.2):
+def compute_edges(concepts, top_n=3):
+    """Semantic-similarity edges between concept centroids.
+
+    Thresholding note (this is the interesting part): an *absolute* cosine
+    cutoff does not discriminate here. Every concept in a graph is drawn from
+    one corpus, so the centroids share vocabulary and register -- measured
+    against this repo's own docs, all pairwise centroid similarities sit in
+    roughly 0.63-0.85. The previous `similarity_threshold=0.2` therefore never
+    excluded anything: 5 of 6 sampled queries produced a *complete* graph,
+    every concept wired to every other, which tells the viewer nothing.
+
+    So the cutoff is relative to this graph's own distribution instead: keep
+    pairs that are more similar than average for this particular set of
+    concepts. That is a claim about relative structure ("these two are closer
+    than the corpus baseline") rather than an unanchored absolute number, and
+    it adapts automatically to a corpus whose baseline similarity is higher or
+    lower than this one's.
+
+    Two guards on top of it, in priority order:
+      - each concept always keeps its single strongest edge, so no node is
+        ever orphaned (CLAUDE.md: never render a blank/disconnected graph);
+      - at most `top_n` edges are added per concept, to cap visual density.
+    """
     centroids = []
     id_map = []
 
@@ -141,10 +163,15 @@ def compute_edges(concepts, top_n=3, similarity_threshold=0.2):
         emb = np.mean(c["embeddings"], axis=0)
         centroids.append(emb)
         id_map.append(c["concept_id"])
-    if not centroids:
+    if len(centroids) < 2:
         return []
     centroids = np.vstack(centroids)
     sim_matrix = cosine_similarity(centroids)
+
+    n = len(centroids)
+    # Upper-triangle pairwise similarities = this graph's own baseline.
+    off_diagonal = [sim_matrix[i][j] for i in range(n) for j in range(i + 1, n)]
+    threshold = float(np.mean(off_diagonal)) if off_diagonal else 0.0
 
     # `seen_pairs` holds plain (a, b) 2-tuples so membership checks actually
     # match. The previous version tested a 2-tuple against a set that only
@@ -153,25 +180,36 @@ def compute_edges(concepts, top_n=3, similarity_threshold=0.2):
     seen_pairs = set()
     edges = []
 
-    for i in range(len(centroids)):
+    def add_pair(i, j, score):
+        pair = tuple(sorted([id_map[i], id_map[j]]))
+        if pair in seen_pairs:
+            return False
+        seen_pairs.add(pair)
+        edges.append({"source": pair[0], "target": pair[1], "weight": float(score)})
+        return True
+
+    for i in range(n):
         sims = sim_matrix[i]
         ranked = sorted(
-            [(j, sims[j]) for j in range(len(centroids)) if j != i],
+            [(j, sims[j]) for j in range(n) if j != i],
             key=lambda x: x[1],
             reverse=True
         )
+        if not ranked:
+            continue
 
-        count = 0
-        for j, score in ranked:
-            if score < similarity_threshold:
+        # Strongest neighbour is unconditional -- keeps every concept attached
+        # to the graph even when its best match is below the mean.
+        best_j, best_score = ranked[0]
+        added = 1 if add_pair(i, best_j, best_score) else 0
+
+        for j, score in ranked[1:]:
+            if added >= top_n:
                 break
-            pair = tuple(sorted([id_map[i], id_map[j]]))
-            if pair not in seen_pairs:
-                seen_pairs.add(pair)
-                edges.append({"source": pair[0], "target": pair[1], "weight": float(score)})
-                count += 1
-            if count >= top_n:
+            if score < threshold:
                 break
+            if add_pair(i, j, score):
+                added += 1
 
     return edges
 

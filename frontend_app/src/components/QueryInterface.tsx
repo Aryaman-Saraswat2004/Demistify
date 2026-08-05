@@ -30,11 +30,7 @@ useEffect(() => {
     //console.log('Fetching file summary...');
     try {
       const res = await fetch(
-        `${process.env.NEXT_PUBLIC_BACKEND_URL}/file-summary?user_id=${userId}`, {
-  headers: {
-    'ngrok-skip-browser-warning': 'true'
-  }
-}
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/file-summary?user_id=${encodeURIComponent(userId)}`
       );
       const data = await res.json();
       //console.log("File summary:", data);
@@ -56,12 +52,17 @@ useEffect(() => {
     }
   };
 
+  // Deliberately phrased against what's actually indexed for the demo (this
+  // repo's own backend + README). The previous set asked about an
+  // authentication system and a database connection, neither of which exists
+  // in the indexed corpus -- clicking one produced a thin, unconvincing graph,
+  // which is the worst possible thing for a one-click affordance to do.
   const exampleQueries = [
-    "How does the authentication system work?",
-    "Show me the data processing pipeline",
-    "What UI components are available?",
-    "Find code that handles user login",
-    "Explain the database connection logic"
+    "How does clustering group chunks into concepts?",
+    "How does the graph builder compute semantic and directed edges?",
+    "How is the FAISS index built and searched?",
+    "What does the chunker do with different file types?",
+    "How does the retriever re-rank results by intent?"
   ];
 
   const intentOptions = [

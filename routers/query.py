@@ -171,8 +171,15 @@ async def file_summary(user_id: str = Query(...)):
 
             if doc_type == "code":
                 code_files.add(source)
-
-            elif doc_type in {"pdf", "readme"} and any(source.endswith(ext) for ext in [".pdf", ".md"]):
+            else:
+                # Everything the chunker emits that isn't code is documentation:
+                # "pdf", "readme", and "text" (the doc_type process_plaintext
+                # assigns, e.g. pasted content or a doc sent through
+                # /upload-text). The previous condition also required the
+                # source to end in .pdf/.md, so a README indexed via
+                # /upload-text -- doc_type "text", source "README.md" -- was
+                # counted in the total but in neither column, and the UI showed
+                # "12 files / 11 code / 0 documentation".
                 doc_files.add(source)
 
     return {

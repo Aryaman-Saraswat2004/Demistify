@@ -271,6 +271,16 @@ IGNORED_DIRS = {
 }
 
 def process_code_zip(zip_bytes: bytes, source: str):
+    """Chunk every supported source file inside a ZIP.
+
+    `source` (the archive's own filename) is accepted for signature symmetry
+    with the other process_* chunkers but deliberately not used as the chunk
+    `source`: each chunk records the *individual file* it came from instead.
+    That per-file granularity is what makes reading-order edges meaningful --
+    compute_directed_edges only compares chunk positions within a shared
+    source, and every chunk in the archive sharing one "app.zip" source would
+    collapse the whole upload into a single bogus ordering.
+    """
     chunks = []
 
     with tempfile.TemporaryDirectory() as tmpdir:

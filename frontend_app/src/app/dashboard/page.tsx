@@ -30,8 +30,12 @@ function App() {
     setUploadedFiles(prev => [...prev, ...files]);
   };
 
-  const handleTextInput = (text: string) => {
-    // In a real app, this would process the text
+  const handleTextInput = (_text: string) => {
+    // Notification hook only. FileUpload POSTs pasted text to /upload-text
+    // itself and clears its own field; the dashboard has nothing further to
+    // do, but keeps the callback so the flow stays symmetric with
+    // onFilesUploaded and there's an obvious seam if this ever needs to
+    // update shared state.
   };
 
   const hasResults = !!graphData && graphData.num_concepts > 0;

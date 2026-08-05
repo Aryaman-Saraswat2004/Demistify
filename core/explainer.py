@@ -41,17 +41,40 @@ def summarize_concept(chunks, label=None, concept_id=None, force=False):
 )
 
 
-    # Ordered fastest-and-most-reliable first, based on live testing against
-    # OpenRouter's actual catalog and completions endpoint (not just whether
-    # the id resolves — several free/reasoning models return HTTP 200 with a
-    # null `content` when they spend their whole budget on hidden reasoning
-    # tokens, which is a silent failure the status-code check alone misses).
-    # All three are $0/token and returned real text within ~1.5-4.5s.
+    # Ordered by measured latency *on a realistic prompt*, which is not the
+    # same thing as latency on a toy one and is the only measurement that
+    # matters here. Timed against ~1,500 input tokens (10 retrieved chunks —
+    # i.e. an ordinary node click):
+    #
+    #   inclusionai/ling-3.0-flash:free               4.0–5.0s   <- primary
+    #   nvidia/nemotron-3-nano-30b-a3b:free           7.5–12.7s
+    #   nvidia/…-omni-30b-a3b-reasoning:free          40.5s
+    #
+    # The reasoning model used to be first: on a short test prompt it answers
+    # in ~2s, which is how it earned that slot. On a real one it needs 40s, so
+    # it burned the entire timeout on *every* cold node click before falling
+    # through — a measured 14.8s of dead air on the one interaction the whole
+    # demo is built around. It stays as a last resort, not a first choice.
+    #
+    # These are all $0/token free-tier endpoints, so latency varies with load;
+    # the null-content guard below matters more than the exact ordering.
     models_to_try = [
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
         "inclusionai/ling-3.0-flash:free",
         "nvidia/nemotron-3-nano-30b-a3b:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     ]
+
+    # Doing two jobs. Latency: uncapped, these models happily emit 16k+
+    # characters and take proportionally longer to do it. Readability: the
+    # result renders in a 384px side panel, where a wall of text is worse than
+    # a paragraph even when it costs nothing.
+    #
+    # Not lower than this, though — reasoning models bill hidden reasoning
+    # tokens against the same budget, so a tight cap gets spent thinking with
+    # nothing left over to answer with. Verified: ling-3.0-flash at
+    # max_tokens=500 returns HTTP 200 with `content: null`; at 1200 it returns
+    # 2.5–3.6k characters of real explanation.
+    MAX_TOKENS = 1200
 
     explanation = "Could not generate explanation."
 
@@ -70,12 +93,14 @@ def summarize_concept(chunks, label=None, concept_id=None, force=False):
                             "role": "user",
                             "content": prompt
                         }
-                    ]
+                    ],
+                    "max_tokens": MAX_TOKENS
                 }),
-                # Guards the demo path: 3 dead-air timeouts in a row would be
-                # 3x this number. Every model above responds in under 5s when
-                # healthy, so this is generous headroom, not a tight budget.
-                timeout=10
+                # Guards the demo path: worst case is this number times the
+                # number of models tried. The primary model answers in 4-5s on
+                # a real prompt, so 12s is ~2.5x headroom for free-tier load
+                # variance without letting a single stalled model eat the room.
+                timeout=12
             )
 
             if response.status_code == 200:

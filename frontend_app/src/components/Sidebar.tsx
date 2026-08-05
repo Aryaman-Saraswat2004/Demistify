@@ -42,38 +42,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
       enabled: hasQueryResponse
     }
   ];
-  const getTopologicalOrder = () => {
-  if (!graphData) return [];
+  /**
+   * Kahn topological sort over the reading-order edges.
+   *
+   * Returns `{ order, complete }`. `complete` is false when the directed graph
+   * contains a cycle: `compute_directed_edges` decides each pair's direction
+   * from the first source file the two concepts share, so two pairs resolved
+   * against *different* files can disagree (A before B in one file, B before C
+   * in another, C before A in a third). That makes a cyclic result
+   * representable in principle. Kahn's algorithm handles it by simply never
+   * draining the nodes involved -- which would silently render a truncated
+   * learning path that looks authoritative. Reporting completeness lets the UI
+   * say so instead of quietly lying.
+   */
+  const getTopologicalOrder = (): { order: string[]; complete: boolean } => {
+    if (!graphData) return { order: [], complete: true };
 
-  const inDegree: Record<string, number> = {};
-  const adjacencyList: Record<string, string[]> = {};
+    const inDegree: Record<string, number> = {};
+    const adjacencyList: Record<string, string[]> = {};
 
-  graphData.concepts.forEach(concept => {
-    inDegree[concept.concept_id] = 0;
-    adjacencyList[concept.concept_id] = [];
-  });
+    graphData.concepts.forEach(concept => {
+      inDegree[concept.concept_id] = 0;
+      adjacencyList[concept.concept_id] = [];
+    });
 
-  graphData.directed_edges.forEach(edge => {
-    inDegree[edge.target] += 1;
-    adjacencyList[edge.source].push(edge.target);
-  });
+    graphData.directed_edges.forEach(edge => {
+      // Defensive: an edge referencing a concept absent from `concepts` would
+      // otherwise make inDegree NaN and throw on the adjacency push, taking
+      // the whole sidebar down with it. There is no error boundary here.
+      if (!(edge.target in inDegree) || !(edge.source in adjacencyList)) return;
+      inDegree[edge.target] += 1;
+      adjacencyList[edge.source].push(edge.target);
+    });
 
-  const queue = Object.keys(inDegree).filter(node => inDegree[node] === 0);
-  const sorted: string[] = [];
+    const queue = Object.keys(inDegree).filter(node => inDegree[node] === 0);
+    const sorted: string[] = [];
 
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    sorted.push(current);
-    for (const neighbor of adjacencyList[current]) {
-      inDegree[neighbor] -= 1;
-      if (inDegree[neighbor] === 0) {
-        queue.push(neighbor);
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (current === undefined) break;
+      sorted.push(current);
+      for (const neighbor of adjacencyList[current]) {
+        inDegree[neighbor] -= 1;
+        if (inDegree[neighbor] === 0) {
+          queue.push(neighbor);
+        }
       }
     }
-  }
 
-  return sorted;
-};
+    return { order: sorted, complete: sorted.length === graphData.concepts.length };
+  };
 
   return (
     <div className="w-80 bg-black/20 backdrop-blur-xl border-r border-white/10 flex flex-col">
@@ -140,16 +158,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </div>
-      {viewMode === 'topological' && graphData && (
-    <div className="mt-0 p-4 bg-white/5 rounded-lg text-white text-sm space-y-2 max-h-40 overflow-y-auto">
-    <strong className="block text-white/80 mb-1">Topological Order</strong>
-    <div className="whitespace-pre-wrap break-words">
-      {getTopologicalOrder()
-        .map(id => graphData.concepts.find(c => c.concept_id === id)?.label?.[0] || id)
-        .join(' → ')}
-    </div>
-  </div>
-)}
+      {viewMode === 'topological' && graphData && (() => {
+        const { order, complete } = getTopologicalOrder();
+        return (
+          <div className="mt-0 p-4 bg-white/5 rounded-lg text-white text-sm space-y-2 max-h-40 overflow-y-auto">
+            <strong className="block text-white/80 mb-1">Suggested Reading Order</strong>
+            {order.length === 0 ? (
+              <div className="text-white/50">
+                No reading order — these concepts don&apos;t share a source file.
+              </div>
+            ) : (
+              <div className="whitespace-pre-wrap break-words">
+                {order
+                  .map(id => graphData.concepts.find(c => c.concept_id === id)?.label?.[0] || id)
+                  .join(' → ')}
+              </div>
+            )}
+            {!complete && (
+              <div className="text-amber-300/80 text-xs">
+                Partial order: the reading-order edges disagree across source files,
+                so {graphData.concepts.length - order.length} concept(s) couldn&apos;t be placed.
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
     </div>
   );

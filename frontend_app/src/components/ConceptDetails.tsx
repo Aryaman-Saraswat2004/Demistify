@@ -179,7 +179,9 @@ const nextConcepts = graphData.directed_edges
                           </div>
                           <div>
                             <div className="font-medium text-white">
-                              {chunk.file_name}
+                              {/* file_name is set for code chunks only; doc
+                                  chunks fall back to their source file. */}
+                              {chunk.file_name || chunk.source}
                             </div>
                             <div className="text-sm text-white/60">
                               {chunk.doc_type} • {chunk.source}
