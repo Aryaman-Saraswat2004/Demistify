@@ -43,6 +43,14 @@ const MAX_ZOOM = 4.0;
 // distinction intentional even though the two cases still share a color.
 const UNCLUSTERED_COLOR = '#64748B';
 
+// Centroid circle radius (unselected) — see the centroid renderer below, which
+// uses `sel ? 24 : 18`. Topological edges stop this far short of their target
+// so the arrowhead isn't buried under the node it points at.
+const NODE_RADIUS = 18;
+// Extra clearance so the arrowhead sits just outside the circle rather than
+// touching it, and stays clear of the selected radius (24) too.
+const ARROW_GAP = 10;
+
 /**
  * Golden-angle hue rotation. Unlike a hardcoded concept_0..concept_9 palette
  * (which silently ran out and turned grey past 10 concepts), this produces a
@@ -286,9 +294,24 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
           <filter id="labelShadow" x="-20%" y="-40%" width="140%" height="180%">
             <feDropShadow dx="0" dy="1" stdDeviation="2" floodColor="rgba(0,0,0,0.7)" />
           </filter>
-          {/* Arrow marker for topological edges */}
-          <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-            <path d="M0,0 L0,6 L8,3 z" fill="rgba(255,255,255,0.6)" />
+          {/* Arrow marker for topological edges.
+              markerUnits="userSpaceOnUse" is deliberate: the default
+              ("strokeWidth") multiplies the marker's size by the stroke width,
+              so arrowheads would swell and shrink with each edge's weight —
+              a 5px-wide edge got a 40px arrowhead. Fixed size in user units
+              keeps every arrow legible and identical, and lets stroke width
+              carry weight information on its own. */}
+          <marker
+            id="arrow"
+            markerUnits="userSpaceOnUse"
+            markerWidth="14"
+            markerHeight="14"
+            viewBox="0 0 8 6"
+            refX="7"
+            refY="3"
+            orient="auto"
+          >
+            <path d="M0,0 L0,6 L8,3 z" fill="rgba(255,255,255,0.92)" />
           </marker>
           {/* Background grid */}
           <pattern id="grid" width="60" height="60" patternUnits="userSpaceOnUse">
@@ -318,14 +341,30 @@ export const ConceptMap: React.FC<ConceptMapProps> = ({
               const dy = tp.y - sp.y;
               const cx = sp.x + dx * 0.5 - dy * 0.15;
               const cy = sp.y + dy * 0.5 + dx * 0.15;
+
+              // Stop the curve short of the target node instead of running it
+              // to the centre. Centroid circles are drawn *after* the edges and
+              // are r=18 (24 selected), so a curve ending at the centre put its
+              // arrowhead underneath the very node it points at — the arrows
+              // were being rendered and then painted over. Backing off along
+              // the curve's own end tangent (for a quadratic Bézier that's the
+              // control point → endpoint direction) keeps the arrow just
+              // outside the circle at any approach angle.
+              const tanX = tp.x - cx;
+              const tanY = tp.y - cy;
+              const tanLen = Math.hypot(tanX, tanY) || 1;
+              const back = NODE_RADIUS + ARROW_GAP;
+              const ex = tp.x - (tanX / tanLen) * back;
+              const ey = tp.y - (tanY / tanLen) * back;
+
               return (
                 <path
                   key={`e-${idx}`}
-                  d={`M ${sp.x} ${sp.y} Q ${cx} ${cy} ${tp.x} ${tp.y}`}
+                  d={`M ${sp.x} ${sp.y} Q ${cx} ${cy} ${ex} ${ey}`}
                   fill="none"
                   stroke={strokeColor}
                   strokeWidth={sw}
-                  opacity={0.55}
+                  opacity={0.75}
                   markerEnd="url(#arrow)"
                 />
               );
