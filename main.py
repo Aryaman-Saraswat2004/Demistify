@@ -88,11 +88,27 @@ app = FastAPI(title="Demistify API", version="1.0.0", lifespan=lifespan)
 # passed as a plain user_id in the body/query, not a cookie), so credentials
 # aren't needed; default to the local dev origin, override via env for a
 # deployed frontend.
-_allowed_origins = [
-    origin.strip()
-    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-    if origin.strip()
+_allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "")
+_allowed_origins = [o.strip() for o in _allowed_origins_env.split(",") if o.strip()] or [
+    "http://localhost:3000"
 ]
+
+if not _allowed_origins_env:
+    # Worth shouting about. A CORS misconfiguration is invisible from the
+    # server's side -- the request arrives, gets handled, and returns 200; it's
+    # the *browser* that discards the response. So the symptom is "the deployed
+    # app does nothing" while the backend logs look perfectly healthy, which is
+    # a genuinely hard thing to diagnose under time pressure. Say it once, at
+    # startup, in terms that name the fix.
+    logger.warning(
+        "ALLOWED_ORIGINS is not set — only %s may call this API. If a deployed "
+        "frontend is getting no data while these logs look fine, this is why: "
+        "set ALLOWED_ORIGINS to its exact origin (scheme included, no trailing "
+        "slash).",
+        _allowed_origins[0],
+    )
+else:
+    logger.info("CORS allowlist: %s", ", ".join(_allowed_origins))
 
 app.add_middleware(
     CORSMiddleware,

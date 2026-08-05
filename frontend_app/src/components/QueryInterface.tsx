@@ -45,10 +45,25 @@ useEffect(() => {
   }
 }, [userId]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = () => {
     if (query.trim() && !isLoading) {
       onQuery(query.trim(), selectedIntent);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submit();
+  };
+
+  // A <textarea> doesn't submit its form on Enter the way an <input> does, so
+  // the reflexive "type question, hit Enter" just inserted a newline and looked
+  // broken. Enter submits; Shift+Enter still inserts a newline for anyone who
+  // genuinely wants a multi-line query.
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submit();
     }
   };
 
@@ -135,7 +150,8 @@ useEffect(() => {
           <textarea
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask anything about your uploaded content..."
+            onKeyDown={handleKeyDown}
+            placeholder="Ask anything about your uploaded content...  (Enter to search, Shift+Enter for a new line)"
             className="w-full pl-12 pr-16 py-4 bg-white/10 border border-white/20 rounded-lg text-white placeholder-white/50 resize-none focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-transparent min-h-[120px]"
             disabled={isLoading}
           />

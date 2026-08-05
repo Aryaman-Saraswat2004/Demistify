@@ -132,7 +132,10 @@ an interviewer finds:
   visible artifact on small uploads, not a bug. Larger uploads produce noticeably better
   labels.
 - **No rate limiting, upload size caps, or zip-slip guard.** Fine for a demo run against
-  the owner's own account; not fine for a public deployment.
+  the owner's own account; not fine for a public deployment. Combined with the missing
+  JWT verification above, a public URL means anyone who guesses a `user_id` can read
+  that user's index — so the deployed instance should be treated as a demo, not a
+  service, until auth is verified server-side.
 - **No CI, no job-status polling for uploads** (`/upload` returns immediately and indexes
   in a background task — there's no endpoint to poll "is it done yet," the frontend just
   refetches file counts).
@@ -184,6 +187,35 @@ per-user FAISS indexes are gitignored, rebuilt on upload). To avoid a live uploa
 the actual interview, sign in once beforehand and either paste a good sample doc/codebase
 through `/upload-text` or `/upload`, or run this repo's own README/`core/` through it —
 "here's a map of the tool you're looking at" is a reasonable live demo beat in itself.
+
+## Deploying (Render + Vercel)
+
+`render.yaml` and `Dockerfile` are configured, but four things bite in a way
+that's hard to diagnose from the symptoms. In rough order of how much time they
+cost if missed:
+
+1. **`ALLOWED_ORIGINS` must be set on the backend** to the exact frontend origin
+   (scheme included, no trailing slash). Miss it and the browser silently
+   discards every response on CORS — the app appears completely dead while the
+   backend logs show healthy `200`s, because the request *did* succeed; only the
+   browser rejected it. `main.py` logs a loud warning at startup when it's unset.
+2. **Install `torch` from the CPU-only index first.** The default PyPI wheel pulls
+   the full CUDA stack (`nvidia-cu*`, >2 GB) that a CPU instance can't use and a
+   free tier can't fit. Both `render.yaml` and the `Dockerfile` do this already —
+   don't "simplify" it back to a plain `pip install -r requirements.txt`.
+3. **Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in any deployed
+   environment.** Locally they're optional; deployed they aren't. Render's disk is
+   ephemeral, so a restart or free-tier spin-down wipes `vectorstore/` and any
+   index that lived only on local disk is gone. Supabase Storage is what makes an
+   upload survive.
+4. **Free tiers spin down.** Cold start here is expensive — the embedder loads and
+   UMAP JIT-compiles before the first response. The dashboard pings `/keep-alive`
+   on mount so the wake-up overlaps with the user reading the page rather than
+   landing on their first query, and `render.yaml` points the health check at the
+   same endpoint. For a scheduled demo, hit the URL a few minutes beforehand.
+
+Frontend env vars (`NEXT_PUBLIC_BACKEND_URL`, the two Clerk keys) go in the
+Vercel dashboard — `.env*` is gitignored, so nothing carries over from local.
 
 ## Commands
 

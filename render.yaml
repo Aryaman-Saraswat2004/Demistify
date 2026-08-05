@@ -3,11 +3,32 @@ services:
     name: demistify
     env: python
     plan: free
-    buildCommand: pip install -r requirements.txt
+    # torch must come from PyTorch's CPU-only index BEFORE requirements.txt.
+    # The default PyPI wheel pulls the full CUDA stack (nvidia-cu* packages,
+    # >2GB) which a CPU-only free instance can neither use nor fit.
+    buildCommand: |
+      pip install --index-url https://download.pytorch.org/whl/cpu torch
+      pip install -r requirements.txt
+      python -c "import nltk; nltk.download('punkt_tab'); nltk.download('punkt')"
+      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /keep-alive
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
+      # REQUIRED once the frontend is deployed. main.py defaults this to
+      # http://localhost:3000, so leaving it unset means the browser blocks
+      # every request from the Vercel origin on CORS and the app looks dead
+      # while the backend logs look perfectly healthy. Set it to the exact
+      # Vercel URL, scheme included, no trailing slash. Comma-separated for
+      # multiple origins (e.g. the production domain plus a preview domain).
+      - key: ALLOWED_ORIGINS
+        sync: false
+      # Required in a deployed environment, not optional as it is locally:
+      # Render's disk is ephemeral, so a restart wipes vectorstore/ and any
+      # index that only ever lived on local disk is gone. Supabase Storage is
+      # what makes an uploaded index survive a redeploy or a free-tier
+      # spin-down.
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

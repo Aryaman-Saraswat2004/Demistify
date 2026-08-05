@@ -1,5 +1,5 @@
 'use client'
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { FileUpload } from '@/components/FileUpload';
 import { QueryInterface } from '@/components/QueryInterface';
 import { ConceptMap } from '@/components/ConceptMap';
@@ -25,6 +25,18 @@ function App() {
   // "actually signed out" so we never pass a null userId to a child that
   // expects a string.
   const { isLoaded, isSignedIn, userId } = useAuth();
+
+  // Wake the backend as early as possible. Free hosting tiers spin a service
+  // down after a period of inactivity, and Demistify's cold start is unusually
+  // expensive — it loads the embedder and JIT-compiles UMAP before serving
+  // anything (main.py: _warm_up). Firing this on mount means the boot overlaps
+  // with the user reading the page and choosing a query, instead of landing on
+  // their first click. Fire-and-forget on purpose: if it fails, the real
+  // request will surface the error properly, and a failed ping should never
+  // block rendering.
+  useEffect(() => {
+    fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/keep-alive`).catch(() => {});
+  }, []);
 
   const handleFilesUploaded = (files: File[]) => {
     setUploadedFiles(prev => [...prev, ...files]);
