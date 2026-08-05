@@ -217,6 +217,19 @@ cost if missed:
 Frontend env vars (`NEXT_PUBLIC_BACKEND_URL`, the two Clerk keys) go in the
 Vercel dashboard — `.env*` is gitignored, so nothing carries over from local.
 
+**Set them *before* the first deploy, not after.** `app/layout.tsx` is a server
+component and wraps the tree in `<ClerkProvider>`, so `next build` needs
+`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` present while it prerenders `/` — deploying
+first and adding env vars afterwards fails the build with a missing-publishableKey
+error rather than just producing a broken runtime.
+
+> Note on verification: `npm run build` has been type-checked (`tsc --noEmit`
+> passes under `strict`, and there's no ESLint config to fail the build), but the
+> full production build has not been executed successfully in this project's
+> tooling — it crashes with a native `Bus error` on the aarch64 sandbox used for
+> development checks, reproducibly and independently of bundler choice. Run it
+> once locally before pushing to Vercel.
+
 ## Commands
 
 ```bash
