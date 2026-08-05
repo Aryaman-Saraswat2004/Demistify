@@ -8,6 +8,21 @@ function App() {
   const { isSignedIn } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
   const router = useRouter();
+
+  // Start waking the backend the moment anyone lands on the site.
+  //
+  // The API runs on a free instance that spins down after 15 minutes of
+  // inactivity and takes ~50s to come back. The dashboard already pings on
+  // mount, but by then the visitor is seconds away from running a query. Here
+  // the wake-up overlaps with reading the landing page and signing in, which
+  // is the longest stretch of human time in the whole flow -- so in practice
+  // the backend is warm before it is ever needed.
+  //
+  // Fire-and-forget on purpose: a failed ping must never block rendering, and
+  // the real request will surface any genuine error properly.
+  React.useEffect(() => {
+    fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/keep-alive`).catch(() => {});
+  }, []);
   const features = [
     {
       icon: Upload,
@@ -32,7 +47,7 @@ function App() {
     {
       icon: Zap,
       title: "Smart Clustering & Visual Navigation",
-      description: "Uses UMAP + DBSCAN to group concepts based on meaning — no fixed number of clusters. Chunks are visualized in 2D space with auto-generated concept labels."
+      description: "Uses HDBSCAN to group concepts by meaning — no fixed number of clusters, and chunks that don't cohere are labelled honestly rather than forced into a topic. Positions come from a PCA projection into 2D, with concept labels derived by class-based TF-IDF."
     },
     {
       icon: Users,

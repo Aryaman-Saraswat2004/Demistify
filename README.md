@@ -8,6 +8,12 @@ LLM-generated explanation.
 Built as a live technical-interview deliverable. This README documents the architecture,
 the design decisions behind it, and — deliberately — what's not done yet.
 
+**Live:** frontend at [demistify.vercel.app](https://demistify.vercel.app),
+API at [demistify-api.onrender.com](https://demistify-api.onrender.com)
+(`/keep-alive` is the health check). Both on free tiers, so the API spins down
+after 15 minutes idle and takes ~50s to wake — the landing page fires a warm-up
+ping on load to overlap that with sign-in.
+
 ---
 
 ## The idea
@@ -93,9 +99,26 @@ logged per-request by `routers/query.py`).
   are trained for cosine similarity; L2 distance on raw vectors is measurably worse
   ranking. Query vectors get the BGE-required search prefix
   (`"Represent this sentence for searching relevant passages: "`) before encoding.
-- **UMAP only above 40 points.** UMAP's layout quality edge over PCA is negligible at the
-  scale a single query produces (top_k=15 chunks + a handful of centroids), and PCA is
-  deterministic and instant. UMAP is reserved for larger, multi-query graphs.
+- **PCA for layout, not UMAP.** UMAP's quality edge over PCA is negligible at the scale a
+  single query produces (top_k=15 chunks plus a handful of centroids), so the PCA branch
+  was already what ran on essentially every request. Dropping UMAP entirely also dropped
+  numba and llvmlite — a fixed 20–40s JIT compile and ~100 MB resident, spent on a path
+  a demo query never reached. PCA is also deterministic, so the same query lays out the
+  same way twice, which matters more in a live demo than manifold fidelity on 20 points.
+- **ONNX Runtime instead of torch, for the same model.** Deploying forced this. `import
+  torch` alone is 217 MB RSS before a weight loads, and the whole torch +
+  sentence-transformers + umap + hdbscan stack measured 700–800 MB; the free instance has
+  512 MB. BGE-small exported to ONNX (int8) loads in 124 MB — same architecture, same 384
+  dims, same CLS pooling, verified cosine 1.0 against a reference implementation. Peak
+  RSS for the whole app went 523 → 300 MB and startup 10s → 0.2s. Two non-obvious levers
+  did most of it: ORT's CPU arena off, and `malloc_trim` after each batch, because glibc
+  doesn't return freed pages on its own and RSS otherwise ratchets up across an upload.
+- **Concept labels by class-based TF-IDF, not KeyBERT.** Each concept becomes one
+  document and TF-IDF runs *across* concepts, so a label answers "what distinguishes this
+  cluster from the others on screen" rather than "what is this cluster about" in
+  isolation — the same idea BERTopic uses. It also removed the single most expensive step
+  on the query path: KeyBERT embeds every candidate n-gram, which on a 0.1 vCPU instance
+  cost seconds per concept.
 - **No re-embedding on the request path.** Chunks retrieved from FAISS carry their vector
   back via `index.reconstruct(i)` — free, since FAISS already computed it during search —
   instead of calling the embedder a second time during clustering.
@@ -188,47 +211,70 @@ the actual interview, sign in once beforehand and either paste a good sample doc
 through `/upload-text` or `/upload`, or run this repo's own README/`core/` through it —
 "here's a map of the tool you're looking at" is a reasonable live demo beat in itself.
 
-## Deploying (Render + Vercel)
+## Deployment
 
-`render.yaml` and `Dockerfile` are configured, but four things bite in a way
-that's hard to diagnose from the symptoms. In rough order of how much time they
-cost if missed:
+Both halves are live on free tiers, no card on either:
 
-1. **`ALLOWED_ORIGINS` must be set on the backend** to the exact frontend origin
-   (scheme included, no trailing slash). Miss it and the browser silently
-   discards every response on CORS — the app appears completely dead while the
-   backend logs show healthy `200`s, because the request *did* succeed; only the
-   browser rejected it. `main.py` logs a loud warning at startup when it's unset.
-2. **Install `torch` from the CPU-only index first.** The default PyPI wheel pulls
-   the full CUDA stack (`nvidia-cu*`, >2 GB) that a CPU instance can't use and a
-   free tier can't fit. Both `render.yaml` and the `Dockerfile` do this already —
-   don't "simplify" it back to a plain `pip install -r requirements.txt`.
-3. **Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in any deployed
-   environment.** Locally they're optional; deployed they aren't. Render's disk is
-   ephemeral, so a restart or free-tier spin-down wipes `vectorstore/` and any
-   index that lived only on local disk is gone. Supabase Storage is what makes an
-   upload survive.
-4. **Free tiers spin down.** Cold start here is expensive — the embedder loads and
-   UMAP JIT-compiles before the first response. The dashboard pings `/keep-alive`
-   on mount so the wake-up overlaps with the user reading the page rather than
-   landing on their first query, and `render.yaml` points the health check at the
-   same endpoint. For a scheduled demo, hit the URL a few minutes beforehand.
+| | | |
+|---|---|---|
+| Frontend | Vercel Hobby | `demistify.vercel.app` — root directory `frontend_app` |
+| Backend | Render Free (512 MB, 0.1 vCPU) | `demistify-api.onrender.com` — Blueprint from `render.yaml` |
+| Index storage | Supabase Storage | required in production; Render's disk is ephemeral |
+| LLM | OpenRouter free models | node explanations only |
 
-Frontend env vars (`NEXT_PUBLIC_BACKEND_URL`, the two Clerk keys) go in the
-Vercel dashboard — `.env*` is gitignored, so nothing carries over from local.
+Both deploy from the **`deploy`** branch, not `main` — see the note at the end of
+this section.
 
-**Set them *before* the first deploy, not after.** `app/layout.tsx` is a server
-component and wraps the tree in `<ClerkProvider>`, so `next build` needs
-`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` present while it prerenders `/` — deploying
-first and adding env vars afterwards fails the build with a missing-publishableKey
-error rather than just producing a broken runtime.
+### Environment variables
 
-> Note on verification: `npm run build` has been type-checked (`tsc --noEmit`
-> passes under `strict`, and there's no ESLint config to fail the build), but the
-> full production build has not been executed successfully in this project's
-> tooling — it crashes with a native `Bus error` on the aarch64 sandbox used for
-> development checks, reproducibly and independently of bundler choice. Run it
-> once locally before pushing to Vercel.
+Backend (Render): `ALLOWED_ORIGINS`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
+`OPENROUTER_API_KEY`. The rest (`HF_HOME`, `MALLOC_ARENA_MAX`, `ONNX_THREADS`,
+`PYTHON_VERSION`) are declared in `render.yaml` and need no manual setup.
+
+Frontend (Vercel): `NEXT_PUBLIC_BACKEND_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`,
+`CLERK_SECRET_KEY`.
+
+### Things that bite, in order of how long they cost to diagnose
+
+1. **`ALLOWED_ORIGINS` must be the exact frontend origin** — scheme included, no
+   trailing slash. Miss it and the browser silently discards every response on
+   CORS: the app looks completely dead while the backend logs show healthy
+   `200`s, because the request *did* succeed and only the browser rejected it.
+   `main.py` logs a loud warning at startup when it's unset.
+2. **Supabase is not optional in production.** Locally it is — unset `SUPABASE_URL`
+   and everything runs off local disk. Deployed, Render's filesystem is ephemeral,
+   so a restart or a spin-down wipes `vectorstore/` and any index that only ever
+   lived on disk is gone. Supabase Storage is what makes an upload survive.
+3. **The instance is 0.1 vCPU.** Queries are unaffected (~55 ms of real work), but
+   *uploading* is CPU-bound embedding and runs roughly 10× slower than local —
+   budget minutes for a large ZIP, and prefer indexing ahead of a demo rather than
+   during one.
+4. **Free instances spin down after 15 min idle** and take ~50s to wake. That wait
+   is the container starting, not the app: the process itself is ready in ~0.2s.
+   Both the landing page and the dashboard fire a `/keep-alive` ping on mount so
+   the wake overlaps with reading and signing in, and `render.yaml` points the
+   health check at the same endpoint. For a scheduled demo, open the site a couple
+   of minutes beforehand. An external 10-minute pinger (UptimeRobot's free tier)
+   would remove the wait entirely; 750 free instance-hours/month is enough to keep
+   one service up continuously.
+
+### Why the `deploy` branch
+
+`main` on GitHub still holds the *pre-purge* history — Phase 1 rewrote history
+locally but the force-push to the remote never actually landed, so the 134 MB LFS
+blob and the committed `vectorstore/` are still reachable there. The deployed code
+lives on `deploy` instead, which carries the cleaned history.
+
+To finish the job, from the repo root:
+
+```bash
+git push --force-with-lease origin main    # main == deploy, purged history
+```
+
+Then point Render (Settings → Branch) and Vercel (Settings → Environments →
+Production → Branch Tracking) back at `main` and delete the `deploy` branch. A
+bundle of the current remote history is saved at
+`~/Downloads/Demistify-github-main-backup-*.bundle` if anything needs recovering.
 
 ## Commands
 

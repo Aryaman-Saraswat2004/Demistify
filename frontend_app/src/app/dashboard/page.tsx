@@ -26,14 +26,15 @@ function App() {
   // expects a string.
   const { isLoaded, isSignedIn, userId } = useAuth();
 
-  // Wake the backend as early as possible. Free hosting tiers spin a service
-  // down after a period of inactivity, and Demistify's cold start is unusually
-  // expensive — it loads the embedder and JIT-compiles UMAP before serving
-  // anything (main.py: _warm_up). Firing this on mount means the boot overlaps
-  // with the user reading the page and choosing a query, instead of landing on
-  // their first click. Fire-and-forget on purpose: if it fails, the real
-  // request will surface the error properly, and a failed ping should never
-  // block rendering.
+  // Wake the backend as early as possible. The free instance spins down after
+  // 15 minutes of inactivity and takes ~50s to come back — that wait is the
+  // container starting, not the app: the process itself is ready in ~0.2s now
+  // that the embedder loads from a build-time cache instead of importing torch
+  // (see core/models.py). The landing page fires the same ping, so by the time
+  // anyone reaches this screen the wake is usually already underway; this is
+  // the backstop for a direct link to /dashboard. Fire-and-forget on purpose:
+  // if it fails, the real request will surface the error properly, and a
+  // failed ping should never block rendering.
   useEffect(() => {
     fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/keep-alive`).catch(() => {});
   }, []);
