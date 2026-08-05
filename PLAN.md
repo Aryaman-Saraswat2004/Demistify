@@ -232,12 +232,16 @@ This is the screen the interviewer stares at for ten minutes.
          file) and hardened in `routers/upload.py` — parsing runs synchronously on the
          request path, so any parse exception now returns a typed 400 naming the file
          instead of an unhandled 500.
-      2. **The `user_id` assumption was wrong.** The pre-index built earlier this pass
-         went to `user_3HRtCpk2gYe4sNFWgQTB83hdZ8W`; the owner's *actual* live Clerk
-         session (read off the backend log during a real signed-in upload) is
-         `user_3HSNvAI5OiNlS2wujz6VF2mT6Zp`. The old index would never have been found
-         — it would have shown as an empty state mid-interview. Exactly the
-         `vectorstore/<user_id>/` mismatch flagged as a risk below; it happened.
+      2. ~~**The `user_id` assumption was wrong.**~~ **Retracted — this claim was
+         itself the error.** A `user_...3HSNvAI5...` id was read off a backend log
+         line during an upload and assumed to be the owner's live session; the
+         owner's actual Clerk id, read directly from `window.Clerk.user.id` in the
+         signed-in browser, is **`user_3HRtCpk2gYe4sNFWgQTB83hdZ8W`** — the id
+         originally supplied, which was correct all along. A log line is not a
+         reliable source for this; the signed-in client is. Net effect: an orphaned
+         `vectorstore/user_3HSNvAI5OiNlS2wujz6VF2mT6Zp/` exists and can be deleted.
+         The lesson stands even though the diagnosis didn't: verify `user_id`
+         against the client, since a mismatch shows up as a silent empty state.
       Verified after the fixes, against the real session, through the real browser:
       `POST /upload` → 200, 48 code chunks indexed from a real ZIP + 41 README chunks
       via `/upload-text`; `POST /graph-data` → 200 in ~850ms, 4 concepts with genuinely
@@ -250,17 +254,22 @@ This is the screen the interviewer stares at for ten minutes.
       the rest yourself to catch UI-layer things a fetch-level test can't see — node
       hit targets, the Semantic ↔ Topological toggle re-render, whether the Sidebar's
       Kahn-sorted learning path reads sensibly against real content.
-- [x] Pre-index a good dataset on the owner's account — done, **under the correct
-      `user_id` this time**: `vectorstore/user_3HSNvAI5OiNlS2wujz6VF2mT6Zp/` holds 12
-      files / ~89 chunks — an earlier snapshot of this same Demistify backend
-      (`main.py`, `routers/`, `core/*.py` — 48 code chunks, method-level via the
-      AST-walk fix, uploaded as a real ZIP through the real UI) plus `README.md` (41
-      chunks). "Here's a map of the tool you're looking at" is the actual demo content.
-      Verified end to end through the browser against the live session — see the
-      click-through entry above for numbers.
-      An orphaned `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/` (158 chunks) also
-      exists from the earlier wrong-`user_id` attempt. Harmless, but it's dead weight —
-      delete it if you want the folder clean.
+- [x] Pre-index a good dataset on the owner's account — done, on the **verified**
+      account `user_3HRtCpk2gYe4sNFWgQTB83hdZ8W` (read from `window.Clerk.user.id`
+      in the signed-in browser, not inferred): **22 files — 21 code + 1 doc.**
+      The code is a separate Convex/discussion-room project the owner uploaded as a
+      real ZIP through the real UI, which is arguably a *better* demo than mapping
+      Demistify itself: it shows the tool working on a codebase it has no special
+      knowledge of. The doc is this repo's architecture notes, added deliberately so
+      both retrieval intents have something to select between.
+      **Why the doc matters:** with an all-code index the intent toggle is inert —
+      `code_to_doc` boosts pdf/text/readme 2x and there was nothing to boost.
+      Verified after adding it, same query both ways:
+      `code_to_doc` → 6 concepts, every one `text`;
+      `doc_to_code` → 7 concepts, every one `code`.
+      That contrast is a demo beat worth performing explicitly.
+      Orphan to clean up: `vectorstore/user_3HSNvAI5OiNlS2wujz6VF2mT6Zp/` from the
+      mistaken-id detour above. Harmless, gitignored, but dead weight.
 - [x] Two-command local startup, documented — see `README.md` → "Running it locally".
 - [x] README with architecture, how it works, design decisions, honest limitations —
       done, see `README.md`.
@@ -340,6 +349,18 @@ confirmed against the live backend before being fixed. Commit `7a3e6af`.
       connection. Neither is in the indexed corpus, so clicking one produced a
       thin, unconvincing graph. Replaced with queries that hit real content.
 
+- [x] **Topological arrowheads were invisible** (spotted by the owner in the live UI,
+      not by the audit — a useful reminder that reading code doesn't replace looking
+      at the screen). The arrows were being rendered correctly and then *painted over*:
+      the curve ran to the target centroid's centre, and centroid circles (r=18) draw
+      after the edges, so every arrowhead sat underneath the node it pointed at.
+      Measured distance from path end to nearest node centre: **exactly 0.0px**.
+      Fixed by backing the curve off along its own end tangent by radius + gap
+      (now 28px from centre, clear on all edges), plus `markerUnits="userSpaceOnUse"`
+      so head size stops scaling with stroke width, and higher-contrast fill.
+      This had been *masked* by the stroke-width bug above: at 22–65px wide, the
+      occluded arrowheads read as "thick blobby lines" rather than "missing arrows."
+
 **Not changed, deliberately:** `compute_directed_edges` is O(n²) over
 *concepts* (3–6 of them), not chunks — CLAUDE.md's O(n²) rule is about chunks,
 and this is fine. The `unclustered` bucket appearing in most graphs is honest
@@ -369,8 +390,9 @@ than silence.
    budget extra time for the ~130MB BGE-small download.
 2. **Start frontend**: `cd frontend_app && npm run dev` → `http://localhost:3000`.
 3. Sign in, confirm the pre-indexed dataset loads. Your account
-   (`user_3HSNvAI5OiNlS2wujz6VF2mT6Zp`) is pre-indexed with this repo's own backend +
-   README — the Upload tab should report 12 files, not 0.
+   (`user_3HRtCpk2gYe4sNFWgQTB83hdZ8W`) is pre-indexed — the Query tab should report
+   **22 files / 21 code / 1 documentation**, not 0. If it reads 0, the signed-in
+   Clerk id doesn't match the `vectorstore/<user_id>/` folder on disk.
 4. Query: pick something whose answer spans 2-3 concepts in whatever's indexed — e.g.
    against this repo's own docs, _"How does the graph builder compute edges between
    concepts?"_ exercises the retriever, both cluster paths (real content, real
@@ -389,4 +411,11 @@ than silence.
    during the demo to show the cache. Free-tier LLM latency varies with load, so
    consider clicking one node during setup, before anyone is watching.
 7. Toggle Semantic ↔ Topological — confirms both `edges` and `directed_edges` render
-   and that `Sidebar.tsx`'s Kahn sort produces a sane-looking suggested order.
+   (arrowheads visible on the directed ones) and that `Sidebar.tsx`'s Kahn sort
+   produces a sane suggested reading order.
+8. **The intent beat, worth doing explicitly:** re-run the *same* query with intent
+   set to `Code → Documentation`, then `Documentation → Code`. Measured on the
+   pre-indexed account with "How are chunks embedded and stored for search?":
+   the first returns 6 concepts that are entirely documentation, the second returns
+   7 that are entirely code. Same question, same index, different retrieval — that's
+   the intent-weighted re-rank doing visible work, and it's easy to narrate.
