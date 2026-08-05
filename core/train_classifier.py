@@ -8,8 +8,6 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.models import get_embedder
 from sklearn.linear_model import LogisticRegression
-from sklearn.preprocessing import LabelEncoder
-from sentence_transformers import SentenceTransformer
 
 def train():
     print("Loading embedding model...")
@@ -38,20 +36,22 @@ def train():
     clf = LogisticRegression(max_iter=1000, random_state=42)
     clf.fit(X, labels)
     
-    # Save the models to the root directory as expected by classifier.py
+    # Save only the classifier -- the 3.8 KB LogisticRegression.
+    #
+    # This used to also pickle the embedder itself to intent_encoder.pkl. That
+    # produced a 134 MB file containing a second, redundant copy of a model
+    # core/models.py already loads, and Phase 1 purged it from git history for
+    # exactly that reason. It is also no longer possible: the embedder now wraps
+    # a live ONNX Runtime InferenceSession, which is not picklable. Loading the
+    # model is get_embedder()'s job, in this process, once.
     base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     classifier_path = os.path.join(base_dir, "intent_classifier.pkl")
-    encoder_path = os.path.join(base_dir, "intent_encoder.pkl")
-    
+
     print(f"Saving classifier to {classifier_path}...")
     with open(classifier_path, "wb") as f:
         pickle.dump(clf, f)
-        
-    print(f"Saving encoder to {encoder_path}...")
-    with open(encoder_path, "wb") as f:
-        pickle.dump(embedder, f)
-        
-    print("Training complete! The ML models are successfully generated.")
+
+    print("Training complete.")
 
 if __name__ == "__main__":
     train()

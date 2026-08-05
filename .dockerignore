@@ -39,3 +39,6 @@ start.py
 
 # Model artefacts
 *.pkl
+
+# HuggingFace model cache
+.hf_cache/

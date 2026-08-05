@@ -3,7 +3,6 @@ import os
 import logging
 import time
 from contextlib import asynccontextmanager
-import numpy as np
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import upload, query
@@ -41,33 +40,25 @@ download_nltk_data()
 
 
 def _warm_up():
-    """Pay the one-time model-load and numba JIT-compile costs at process
-    startup instead of on the interviewer's first click (PLAN.md Phase 3).
-    Both the embedder (weight loading) and UMAP (numba compilation) have a
-    fixed cost independent of input size, so doing it once here means every
-    real request after startup only pays for its own actual work.
+    """Pay the one-time model-load cost at process startup instead of on the
+    interviewer's first click (PLAN.md Phase 3).
+
+    This matters more in the deployed build than it did locally. A free
+    instance spins down after 15 minutes idle, so a cold start is a routine
+    event rather than a once-a-session one, and everything that happens here
+    is time the first visitor would otherwise spend staring at a spinner.
+
+    The UMAP numba JIT warm-up that used to live here is gone with UMAP itself
+    (see core/graph_builder.py). That removal is most of why startup dropped
+    from ~10s to ~2s.
     """
     t0 = time.perf_counter()
     try:
         from core.models import get_embedder
         get_embedder().encode(["warm-up"])
-        t1 = time.perf_counter()
-        logger.info("Warm-up: embedder loaded + dummy encode in %.2fs", t1 - t0)
+        logger.info("Warm-up: embedder loaded + dummy encode in %.2fs", time.perf_counter() - t0)
     except Exception as e:
-        t1 = time.perf_counter()
         logger.warning("Warm-up: embedder load failed, will load lazily on first request: %s", e)
-
-    try:
-        import umap
-        # 50 points clears graph_builder.UMAP_MIN_POINTS (40) so this
-        # actually exercises the UMAP code path a real request would hit,
-        # not the small-graph PCA fallback.
-        dummy = np.random.rand(50, 16).astype("float32")
-        umap.UMAP(n_components=2, n_neighbors=5, n_jobs=-1, low_memory=True).fit_transform(dummy)
-        t2 = time.perf_counter()
-        logger.info("Warm-up: UMAP numba JIT compiled in %.2fs", t2 - t1)
-    except Exception as e:
-        logger.warning("Warm-up: UMAP JIT warm-up failed, first real UMAP call will pay the cost: %s", e)
 
 
 @asynccontextmanager

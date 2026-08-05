@@ -1,21 +1,46 @@
 services:
   - type: web
-    name: demistify
-    env: python
+    name: demistify-api
+    runtime: python
     plan: free
-    # torch must come from PyTorch's CPU-only index BEFORE requirements.txt.
-    # The default PyPI wheel pulls the full CUDA stack (nvidia-cu* packages,
-    # >2GB) which a CPU-only free instance can neither use nor fit.
+    region: oregon
+    # No torch here any more. The old build installed CPU-only torch from
+    # PyTorch's index before requirements.txt; the whole stack then needed
+    # 700-800 MB resident, and a Free instance has 512 MB. The backend now runs
+    # BGE-small through ONNX Runtime instead -- same model, ~300 MB peak.
+    # See core/models.py.
     buildCommand: |
-      pip install --index-url https://download.pytorch.org/whl/cpu torch
+      pip install --upgrade pip
       pip install -r requirements.txt
       python -c "import nltk; nltk.download('punkt_tab'); nltk.download('punkt')"
-      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+      python -c "from core.models import get_embedder; get_embedder().encode(['build-time warm cache'])"
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /keep-alive
     envVars:
       - key: PYTHON_VERSION
-        value: 3.11.0
+        value: "3.11.9"
+
+      # Where huggingface_hub caches the ONNX model. Pinned inside the project
+      # directory on purpose: the build step above downloads the model here, and
+      # the runtime reads it back from the same path with local_files_only=True.
+      # That is what makes cold start 0.2s instead of 41s. If this path ever
+      # stops surviving from build to run, core/models.py falls back to
+      # downloading at boot rather than failing -- slow, but not broken.
+      - key: HF_HOME
+        value: /opt/render/project/src/.hf_cache
+
+      # glibc keeps a per-thread arena and does not return freed pages to the
+      # OS on its own. Capping the arena count is the cheap half of keeping RSS
+      # flat across a long upload; core/models.py's malloc_trim call is the
+      # other half.
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+
+      # One inference thread. This instance type has 0.1 vCPU -- a thread pool
+      # would add contention and per-thread allocator arenas, not throughput.
+      - key: ONNX_THREADS
+        value: "1"
+
       # REQUIRED once the frontend is deployed. main.py defaults this to
       # http://localhost:3000, so leaving it unset means the browser blocks
       # every request from the Vercel origin on CORS and the app looks dead
@@ -24,11 +49,11 @@ services:
       # multiple origins (e.g. the production domain plus a preview domain).
       - key: ALLOWED_ORIGINS
         sync: false
+
       # Required in a deployed environment, not optional as it is locally:
-      # Render's disk is ephemeral, so a restart wipes vectorstore/ and any
-      # index that only ever lived on local disk is gone. Supabase Storage is
-      # what makes an uploaded index survive a redeploy or a free-tier
-      # spin-down.
+      # Render's disk is ephemeral, so a restart or a spin-down wipes
+      # vectorstore/ and any index that only ever lived on local disk is gone.
+      # Supabase Storage is what makes an uploaded index survive.
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

@@ -19,3 +19,6 @@ node_modules/
 
 # Per-user FAISS indexes — user data, rebuilt on upload
 vectorstore/
+
+# HuggingFace model cache (populated at build time, never committed)
+.hf_cache/

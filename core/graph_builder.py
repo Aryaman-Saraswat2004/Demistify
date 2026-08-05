@@ -1,18 +1,26 @@
 import numpy as np
 import math
-import umap
 from sklearn.decomposition import PCA
 from typing import List, Dict
 from sklearn.metrics.pairwise import cosine_similarity
 
-# Below this many total points (chunks + centroids), UMAP's manifold-learning
-# edge over a plain linear projection is negligible -- there simply isn't
-# enough data for it to find meaningful local structure -- while its numba
-# JIT compile path is a fixed 20-40s cost regardless of input size. A single
-# query's graph (top_k=15 chunks plus a handful of concept centroids) sits
-# comfortably under this, so PCA is the common case; UMAP kicks in once a
-# graph is big enough to actually benefit.
-UMAP_MIN_POINTS = 40
+# Layout is PCA, always.
+#
+# This used to be PCA below 40 points and UMAP above it. UMAP was dropped
+# entirely for the deployed build, for two reasons that happen to point the
+# same way:
+#
+#   1. It was already the rare path. A single query's graph is top_k=15 chunks
+#      plus a handful of centroids -- around 20 points -- so the PCA branch was
+#      what actually ran on essentially every real request. UMAP was carrying
+#      its cost without earning it.
+#   2. umap-learn pulls in numba and llvmlite, whose JIT compile is a fixed
+#      20-40s startup cost and roughly 100 MB of resident memory. On a 512 MB
+#      instance that is a meaningful fraction of the entire budget, spent on a
+#      code path a demo query never reaches.
+#
+# PCA is also deterministic, which means the same query lays out the same way
+# twice -- worth more in a live demo than manifold fidelity on 20 points.
 
 def compute_centroid(vectors):
     return np.mean(vectors, axis=0)
@@ -71,34 +79,21 @@ def project_chunks_and_centroids(concepts: List[Dict]) -> Dict:
         if num_points < 3:
             raise ValueError("Too few points for a 2D projection")
 
-        if num_points < UMAP_MIN_POINTS:
-            # See UMAP_MIN_POINTS above. PCA is deterministic and near-instant
-            # (no JIT warm-up), which matters more than manifold fidelity when
-            # there are only a dozen-odd points to place.
-            n_components = min(2, num_points, all_embeddings.shape[1])
-            projections = PCA(n_components=n_components).fit_transform(all_embeddings)
-            if n_components < 2:
-                # PCA needs >=2 output dims for a 2D scatter; pad with zeros
-                # in the pathological case of a single-dimension embedding.
-                pad = np.zeros((num_points, 2 - n_components))
-                projections = np.hstack([projections, pad])
-        else:
-            n_neighbors = max(5, min(50, int(np.log2(num_points) * 2)))
-
-            reducer = umap.UMAP(
-                n_components=2,
-                n_neighbors=n_neighbors,
-                n_jobs=-1,
-                low_memory=True
-            )
-
-            projections = reducer.fit_transform(all_embeddings)
+        n_components = min(2, num_points, all_embeddings.shape[1])
+        projections = PCA(n_components=n_components).fit_transform(all_embeddings)
+        if n_components < 2:
+            # PCA needs >=2 output dims for a 2D scatter; pad with zeros
+            # in the pathological case of a single-dimension embedding.
+            pad = np.zeros((num_points, 2 - n_components))
+            projections = np.hstack([projections, pad])
 
         chunk_proj = projections[:len(all_chunk_embeddings)]
         centroid_proj = projections[len(all_chunk_embeddings):]
 
     except Exception as e:
-        print(f"[WARNING] UMAP projection failed: {e}")
+        # Never return an empty canvas (CLAUDE.md). Fall back to laying the
+        # chunks out on a circle so the graph still renders something honest.
+        print(f"[WARNING] 2D projection failed, using circular layout: {e}")
         chunk_proj = np.array(generate_equispaced_coords(len(all_chunk_embeddings)))
 
         # Build a mapping from concept_id to list of chunk coordinates

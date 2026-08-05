@@ -1,10 +1,14 @@
 import hashlib
-import hdbscan
+import logging
 import numpy as np
+from sklearn.cluster import HDBSCAN
 from sklearn.decomposition import PCA
+from sklearn.feature_extraction.text import TfidfVectorizer
 from collections import Counter
-from core.models import get_embedder, get_kw_model
+from core.models import get_embedder
 import re
+
+logger = logging.getLogger(__name__)
 
 def split_identifier(name):
     """Split CamelCase, PascalCase, snake_case, and numeric parts."""
@@ -52,19 +56,24 @@ def clean_code_text_keep_comments(text):
     combined_text = comments_text + " " + " ".join(deduped_tokens)
     return combined_text.strip()
 
-# concept content hash -> label list. KeyBERT's extract_keywords does a fresh
-# embedding + MMR pass every call; concept groups are frequently re-derived
-# (re-clustering the same retrieved chunks across a session, or a chunk group
-# recurring across queries) with identical content, so this avoids paying for
-# that work twice for the same input.
+# Batch signature -> list of label lists. Labels are computed for all concepts
+# in a graph at once (see _label_concepts), so the cache key has to cover the
+# whole batch: the same chunk group can legitimately earn a different label
+# depending on which sibling concepts it is being contrasted against.
 _label_cache = {}
+
+# Require a real word: at least three letters, letter-initial. Without this the
+# default token pattern happily promotes "0x1f", "utf", and stray hex to labels.
+_LABEL_TOKEN_PATTERN = r"(?u)\b[A-Za-z][A-Za-z]{2,}\b"
+
 
 def _fallback_label_from_tokens(cleaned_texts, top_n=2):
     """Derive a label from the chunk content itself instead of a generic
-    placeholder. KeyBERT declines to run (or returns nothing) on very short
-    input, but "most frequent non-trivial token" is still real signal pulled
-    from the actual chunks, which reads far better on the demo screen than
-    the literal string "Code Concept" repeated on every thin cluster."""
+    placeholder. Used when there is no contrast to compute against (a single
+    concept) or when the text is too thin to have a distinctive vocabulary at
+    all. "Most frequent non-trivial token" is still real signal pulled from the
+    actual chunks, which reads far better on the demo screen than the literal
+    string "Code Concept" repeated on every thin cluster."""
     tokens = " ".join(cleaned_texts).split()
     if not tokens:
         return ["Untitled Snippet"]
@@ -72,33 +81,78 @@ def _fallback_label_from_tokens(cleaned_texts, top_n=2):
     top = [word.title() for word, _ in freq.most_common(top_n)]
     return top if top else ["Untitled Snippet"]
 
+
+def _label_concepts(concept_texts, top_n=3):
+    """Label every concept in one pass using class-based TF-IDF.
+
+    Each concept becomes a single document; TF-IDF is then computed *across
+    concepts*. A term scores highly for a concept when it is frequent inside
+    that concept and rare in its siblings -- which is precisely the question a
+    label should answer: not "what is this cluster about" in isolation, but
+    "what distinguishes this cluster from the others on screen". This is the
+    same c-TF-IDF idea BERTopic uses for topic naming.
+
+    It replaced a KeyBERT call. KeyBERT embeds every candidate n-gram and ranks
+    them by cosine against the document embedding, which is a better method in
+    the abstract but costs one embedding pass per candidate per concept. On the
+    0.1 vCPU instance this deploys to, that measured in seconds per concept --
+    it was the single most expensive step on the query path. c-TF-IDF is pure
+    sklearn, runs in milliseconds, needs no model, and on this corpus produces
+    labels of comparable quality because it is exploiting the same signal.
+
+    `concept_texts` is a list (one entry per concept) of lists of chunk texts.
+    Returns a list of label lists, positionally aligned with the input.
+    """
+    cleaned_per_concept = [
+        [clean_code_text_keep_comments(t) for t in texts] for texts in concept_texts
+    ]
+    documents = [" ".join(cleaned).strip() for cleaned in cleaned_per_concept]
+
+    def fallback_for(i):
+        return _fallback_label_from_tokens(cleaned_per_concept[i])
+
+    # One concept means there is nothing to contrast against, and TF-IDF
+    # degenerates to term frequency. Say so explicitly rather than relying on
+    # the degenerate case happening to work.
+    if len(documents) < 2 or not any(documents):
+        return [fallback_for(i) for i in range(len(documents))]
+
+    try:
+        vectorizer = TfidfVectorizer(
+            stop_words="english",
+            ngram_range=(1, 2),
+            sublinear_tf=True,
+            token_pattern=_LABEL_TOKEN_PATTERN,
+        )
+        matrix = vectorizer.fit_transform(documents)
+        terms = np.asarray(vectorizer.get_feature_names_out())
+    except ValueError as e:
+        # Raised when every document is empty or entirely stopwords.
+        logger.warning("c-TF-IDF labelling failed (%s); using frequency labels.", e)
+        return [fallback_for(i) for i in range(len(documents))]
+
+    labels = []
+    for row in range(matrix.shape[0]):
+        weights = matrix.getrow(row).toarray().ravel()
+        ranked = np.argsort(weights)[::-1][:top_n]
+        picked = [terms[i].title() for i in ranked if weights[i] > 0]
+        labels.append(picked if picked else fallback_for(row))
+    return labels
+
+
 def extract_keywords(texts, top_n=3):
+    """Label a single concept in isolation.
+
+    Kept for the "too few chunks to cluster" path, where there is exactly one
+    concept and therefore no sibling to contrast against. Everything else goes
+    through _label_concepts.
+    """
     cache_key = hashlib.sha256("\x1f".join(sorted(texts)).encode("utf-8")).hexdigest()
     if cache_key in _label_cache:
         return _label_cache[cache_key]
 
-    kw_model = get_kw_model()
-
     cleaned_texts = [clean_code_text_keep_comments(t) for t in texts]
-    joined_text = " ".join(cleaned_texts).strip()
-
-    if not joined_text or len(joined_text.split()) < 3:
-        label = _fallback_label_from_tokens(cleaned_texts)
-        _label_cache[cache_key] = label
-        return label
-
-    try:
-        keywords = kw_model.extract_keywords(
-            joined_text,
-            top_n=top_n,
-            stop_words='english'
-        )
-        valid_kw = [re.sub(r'[^a-zA-Z0-9\s]', '', kw).title().strip() for kw, _ in keywords if len(kw.strip()) > 2]
-        label = valid_kw if valid_kw else _fallback_label_from_tokens(cleaned_texts)
-    except Exception as e:
-        print(f"Keyword extraction failed: {e}")
-        label = _fallback_label_from_tokens(cleaned_texts)
-
+    label = _fallback_label_from_tokens(cleaned_texts, top_n=min(top_n, 2))
     _label_cache[cache_key] = label
     return label
 
@@ -178,8 +232,11 @@ def cluster_chunks(chunks, min_cluster_size=2):
     n_components = max(2, min(5, len(clean_chunks) - 1, original_embeddings.shape[1]))
     reduced_embeddings = PCA(n_components=n_components).fit_transform(original_embeddings)
 
-    # Try HDBSCAN first
-    clusterer = hdbscan.HDBSCAN(
+    # Try HDBSCAN first. This is scikit-learn's own implementation (available
+    # since sklearn 1.3) rather than the standalone `hdbscan` package: same
+    # algorithm and the same -1-means-noise convention, one fewer compiled
+    # dependency to install and keep pinned on the deploy target.
+    clusterer = HDBSCAN(
         min_cluster_size=min_cluster_size,
         min_samples=1,
         metric="euclidean"
@@ -219,6 +276,29 @@ def cluster_chunks(chunks, min_cluster_size=2):
         clustered[key]["chunks"].append(chunk)
         clustered[key]["embeddings"].append(original_embeddings[idx])  # keep full vector
 
+    # Label every real concept in one c-TF-IDF pass so each label is computed
+    # against its siblings (see _label_concepts). The "unclustered" bucket is
+    # excluded from that contrast deliberately -- it is a grab-bag, not a topic,
+    # so letting its vocabulary influence the others' IDF would be noise.
+    real_ids = [cid for cid in clustered if cid != "unclustered"]
+
+    batch_key = hashlib.sha256(
+        "\x1e".join(
+            "\x1f".join(sorted(c["content"] for c in clustered[cid]["chunks"]))
+            for cid in real_ids
+        ).encode("utf-8")
+    ).hexdigest()
+
+    if batch_key in _label_cache:
+        computed_labels = _label_cache[batch_key]
+    else:
+        computed_labels = _label_concepts(
+            [[c["content"] for c in clustered[cid]["chunks"]] for cid in real_ids]
+        )
+        _label_cache[batch_key] = computed_labels
+
+    labels_by_id = dict(zip(real_ids, computed_labels))
+
     # Build concept nodes
     concept_nodes = []
     for concept_id, group in clustered.items():
@@ -228,7 +308,7 @@ def cluster_chunks(chunks, min_cluster_size=2):
             # signal for the interviewer to see labeled honestly.
             label = ["Miscellaneous"]
         else:
-            label = extract_keywords([c["content"] for c in group["chunks"]])
+            label = labels_by_id.get(concept_id) or ["Untitled Snippet"]
         concept_nodes.append({
             "concept_id": concept_id,
             "label": label,
