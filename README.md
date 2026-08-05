@@ -79,7 +79,16 @@ logged per-request by `routers/query.py`).
   the clustering (HDBSCAN over sentence embeddings is standard) — it's that similarity
   and reading order are computed independently and the frontend lets you flip between
   them on the same layout. That's the answer to "why is this different from a RAG chat
-  UI."
+  UI." Note the two weight scales are genuinely different — cosine in [0,1] vs. an
+  unbounded chunk-index delta — which is why they're separate TypeScript types and
+  why the renderer normalizes each mode against its own range.
+- **Semantic edges are thresholded relative to the graph, not absolutely.** An absolute
+  cosine cutoff doesn't discriminate: every concept in a graph comes from one corpus, so
+  centroids share vocabulary and all pairwise similarities land in a narrow high band
+  (0.63–0.85 against this repo's own docs). A fixed 0.2 threshold excluded nothing and
+  produced complete graphs — every node wired to every other, which tells you nothing.
+  `compute_edges` now keeps pairs above *this graph's own* mean pairwise similarity,
+  plus each concept's single strongest edge so nothing is orphaned.
 - **FAISS `IndexFlatIP` over L2-normalized vectors, not `IndexFlatL2`.** BGE embeddings
   are trained for cosine similarity; L2 distance on raw vectors is measurably worse
   ranking. Query vectors get the BGE-required search prefix

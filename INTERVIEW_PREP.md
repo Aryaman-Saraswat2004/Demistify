@@ -108,6 +108,27 @@ be looked up, so the demo would have shown an empty state. The lesson I'd actual
 draw: both bugs were invisible to every headless test I ran, and both would have
 surfaced live in front of the interviewer.
 
+**"What's a bug you're actually proud of catching?"**
+Clicking a node took about 15 seconds. The obvious read is "the LLM is slow,"
+which isn't actionable. What was actually happening: I try three free models in
+order, and the first one is a *reasoning* model. I'd benchmarked it on a short
+test prompt, where it answers in ~2 seconds — that's how it earned first place.
+But a real node click sends ten retrieved chunks, about 1,500 tokens, and on
+that it takes **40 seconds**. So it blew the full 10-second timeout on every
+single cold click before falling through to the model that actually answered.
+The 15 seconds was 10 seconds of guaranteed waste plus 5 seconds of real work.
+
+Two fixes. Reorder by latency measured on a *realistic* prompt rather than a toy
+one — that alone got it to ~5s. And set `max_tokens`, which I'd never set: the
+responses were coming back at 16,000 characters, which is both slow to generate
+and unreadable in a 384-pixel side panel. Interesting wrinkle on the cap — I
+first tried 500 and got HTTP 200 with `content: null`, because reasoning models
+bill their hidden reasoning against the same budget and it spent the entire
+allowance thinking. 1200 is the number that leaves room to actually answer.
+Ended at 3.7–4.6 seconds. The general lesson is that benchmarking on unrealistic
+input is worse than not benchmarking, because it gives you false confidence in a
+specific wrong decision.
+
 **"What would you do differently building it again?"**
 Pin dependencies from day one. This pass found that an unpinned `sentence-transformers`
 resolves to a version whose `Pooling` module requires a config key

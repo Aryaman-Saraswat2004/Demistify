@@ -155,6 +155,12 @@ This is the screen the interviewer stares at for ten minutes.
       Fixed in `graph_builder.compute_edges` with a separate `seen_pairs` set of
       plain `(a, b)` tuples. Verified: synthetic 3-concept test confirms no
       duplicate `(source, target)` pairs in the output.
+      **Follow-up (Phase 6 audit):** fixing the dedup exposed a second, bigger
+      problem in the same function that the synthetic test couldn't see —
+      `similarity_threshold=0.2` never excluded anything, because centroids
+      drawn from a single corpus sit at 0.63–0.85 cosine. 5 of 6 sampled real
+      queries produced a *complete* graph. Now thresholded relative to each
+      graph's own mean pairwise similarity. See Phase 6.
 - [x] **Better label fallbacks** — KeyBERT returns the literal strings
       `"Code Concept"` / `"Code Structure"` on short input.
       `clustering._fallback_label_from_tokens` now derives a label from the
@@ -271,7 +277,73 @@ and commit before the interview — right now `git log` doesn't reflect any of P
 
 ---
 
-## Explicitly out of scope — do not re-litigate
+## Phase 6 — Codebase audit ✅ done
+
+A deliberate read-everything pass over `core/`, `routers/`, and
+`frontend_app/src`, checking each file against CLAUDE.md's hard rules and each
+PLAN.md claim against the code that supposedly implements it. Every finding was
+confirmed against the live backend before being fixed. Commit `7a3e6af`.
+
+**Demo-visible (would have been seen by the interviewer):**
+
+- [x] **14.8s of dead air on every cold node click** (`core/explainer.py`).
+      The reasoning model was listed first because it answers a *short* test
+      prompt in ~2s — which is how Phase 2 measured it. On a realistic
+      ~1,500-token prompt it needs **40.5s**, so it burned the entire 10s
+      timeout on every cold click before falling through to model 2. Reordered
+      by latency measured on *real* prompts, and capped `max_tokens=1200`
+      (uncapped responses ran **16,618 characters** — slow to generate and
+      unreadable in a 384px panel). The cap can't go much lower: at 500,
+      `ling-3.0-flash` spends the whole budget on hidden reasoning and returns
+      HTTP 200 with `content: null`. **Measured after: 3.7–4.6s, ~2.4k chars.**
+- [x] **65px-wide "edges" in the topological view** (`ConceptMap.tsx`).
+      Semantic weight is a cosine in [0,1]; directed weight is a raw chunk-index
+      delta (observed 1–26, unbounded). Both went through `weight * 2.5`, so
+      directed edges rendered at 22.5 / 42.5 / **65px** on a 1400px canvas —
+      slabs across the differentiator view. Each mode now normalizes against its
+      own observed range → 1.5–5px.
+- [x] **The semantic view was a hairball** (`graph_builder.compute_edges`) —
+      see the Phase 4 follow-up note above. After: 0 of 6 queries complete,
+      0 isolated nodes.
+- [x] **`/file-summary` counted README.md in neither column** — it required
+      `doc_type in {pdf, readme}` *and* a `.pdf`/`.md` suffix, so a README
+      indexed via `/upload-text` (doc_type `"text"`) showed as
+      "12 files / 11 code / **0 documentation**". Now: not-code is documentation.
+
+**Correctness / hygiene:**
+
+- [x] **`queue.shift()!` in `Sidebar.tsx`** — the only non-null assertion in the
+      codebase, violating CLAUDE.md's TypeScript rule. Phase 2's grep looked for
+      `userId!` specifically and missed it.
+- [x] **Kahn silently truncates on a cycle** — and a cycle *is* representable:
+      `compute_directed_edges` resolves each pair's direction from the first
+      source file the two concepts share, so pairs resolved against different
+      files can disagree (A→B from one file, B→C from another, C→A from a third).
+      It did not reproduce across 6 real queries — one source file dominates
+      retrieval here — so this is a latent risk, not an observed failure. The
+      sort now returns `{order, complete}` and the UI says when the order is
+      partial instead of showing a confident, silently-truncated path. Also
+      guarded against an edge naming a concept absent from `concepts`, which
+      would have thrown and taken the sidebar down (there is no error boundary).
+- [x] **Dead code: `compute_avg_doc_position` / `doc_type_position`** — computed
+      for every concept on every query, read by nothing anywhere in the repo.
+      Also silently ignored `doc_type == "code"`. Phase 1 was meant to catch
+      this class of thing.
+- [x] **Three type lies in `types/index.ts`** — `doc_type_distribution` declared
+      `text` and `code` required when the backend sends a `Counter` that often
+      has neither; `Chunk.file_name` declared required but is code-only;
+      `directed_edges` typed as `GraphEdge`, which both omitted `source_file`
+      and implied its weight shares a scale with cosine. Split out
+      `DirectedGraphEdge` so the stroke-width bug can't recur silently.
+- [x] **Example queries pointed at content that doesn't exist** — the five
+      one-click examples asked about an authentication system and a database
+      connection. Neither is in the indexed corpus, so clicking one produced a
+      thin, unconvincing graph. Replaced with queries that hit real content.
+
+**Not changed, deliberately:** `compute_directed_edges` is O(n²) over
+*concepts* (3–6 of them), not chunks — CLAUDE.md's O(n²) rule is about chunks,
+and this is fine. The `unclustered` bucket appearing in most graphs is honest
+clustering output, not a bug.
 
 Deployment · demo video · backend Clerk JWT verification · test suite · CI ·
 dependency pinning beyond what's needed · pickle→JSON migration ·
@@ -311,9 +383,10 @@ than silence.
    toy index produces. (A 12-chunk synthetic index measured ~0.12s server-side; the
    ~850ms figure is the honest one to quote, since it's real data through the real
    stack.)
-6. Click node → explanation. **Verified live through the browser** — 200 with a real
-   generated explanation, well inside the 10s per-model timeout on the first model
-   tried. Clicking the same node again returns in **3ms** (`summary_cache` hit), so
-   re-clicking during the demo is instant — a good thing to do deliberately on camera.
+6. Click node → explanation. **~4s cold** (measured 3.7–4.6s across three fresh
+   concepts after the Phase 6 latency fix; it was 14.8s before). Clicking the same
+   node again returns in **3ms** (`summary_cache` hit) — worth doing deliberately
+   during the demo to show the cache. Free-tier LLM latency varies with load, so
+   consider clicking one node during setup, before anyone is watching.
 7. Toggle Semantic ↔ Topological — confirms both `edges` and `directed_edges` render
    and that `Sidebar.tsx`'s Kahn sort produces a sane-looking suggested order.
