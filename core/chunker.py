@@ -77,6 +77,16 @@ def extract_python_chunks(code, file_name, source):
         tree = ast.parse(code)
     except SyntaxError:
         return []  # Skip files with invalid syntax
+    except ValueError:
+        # ast.parse raises ValueError (not SyntaxError) for a source string
+        # containing null bytes -- e.g. a .py file that isn't actually UTF-8
+        # text (wrong encoding, or a binary/compiled file misnamed .py).
+        # process_code_zip reads every file with errors="ignore", which
+        # doesn't strip embedded nulls, so this is a real, reachable input,
+        # not a hypothetical: an unhandled ValueError here previously
+        # crashed the whole /upload request with a 500 over a single bad
+        # file in the zip. Skip it like any other unparseable file instead.
+        return []
 
     lines = code.splitlines()
     chunk_id = 0

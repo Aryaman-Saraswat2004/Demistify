@@ -30,14 +30,24 @@ async def upload_file(
     filename = file.filename.lower()
     content = await file.read()
 
-    if filename.endswith(".pdf"):
-        chunks = process_pdf(content, source=filename)
-    elif filename.endswith(".zip"):
-        chunks = process_code_zip(content, source=filename)
-    elif filename.endswith(".md"):
-        chunks = process_markdown(content.decode(), source=filename)
-    else:
-        raise HTTPException(status_code=400, detail="Unsupported file format.")
+    # Parsing runs synchronously, on the request path (only the embed+index
+    # step below is backgrounded) -- so an unhandled exception here doesn't
+    # just fail one background job, it 500s the request outright. A single
+    # malformed file (e.g. a non-UTF-8 .py file, or a .md file that isn't
+    # valid UTF-8 either) previously took the whole upload down with it.
+    try:
+        if filename.endswith(".pdf"):
+            chunks = process_pdf(content, source=filename)
+        elif filename.endswith(".zip"):
+            chunks = process_code_zip(content, source=filename)
+        elif filename.endswith(".md"):
+            chunks = process_markdown(content.decode("utf-8", errors="ignore"), source=filename)
+        else:
+            raise HTTPException(status_code=400, detail="Unsupported file format.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not parse '{file.filename}': {e}")
 
     # Enqueue heavy processing — return instantly
     background_tasks.add_task(_process_and_index, chunks, user_id)

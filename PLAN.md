@@ -215,26 +215,46 @@ This is the screen the interviewer stares at for ten minutes.
         **Action for the owner:** run `npm run build` and `npm run dev` locally
         before the interview — far more likely to work on a normal machine, and
         worth confirming once rather than trusting the sandbox result.
-- [ ] **Live 5x click-through with real Clerk sign-in** — the one piece that
-      genuinely requires a human at a real browser (Clerk sign-in isn't something
-      this pass can do headlessly). Everything it depends on is now in place: a real
-      `OPENROUTER_API_KEY` is in `.env` and verified working end to end, and
-      `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/` is pre-built and verified
-      queryable. Run the runbook below 5x on your own machine before the interview —
-      what's left to catch is browser/UI-layer stuff (render glitches, click targets,
-      perceived responsiveness) that a server-side smoke test can't see.
-- [x] Pre-index a good dataset on the owner's account — done. `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/`
-      now holds 158 chunks: this repo's own `core/`, `routers/`, and `main.py` (through
-      the real `process_code_zip` path — 56 code chunks, method-level via the
-      AST-walk fix) plus `README.md`, `PLAN.md`, `INTERVIEW_PREP.md`, and `CLAUDE.md`
-      (through `process_markdown` — 102 chunks). "Here's a map of the tool you're
-      looking at" is the actual demo content now, not a placeholder. Verified live:
-      queried `/graph-data` against this exact `user_id` through a running FastAPI
-      process — 200, 6 concepts, 15 semantic edges, 13 directed edges,
-      `/file-summary` reports 16 unique files (12 code, 4 doc). This is gitignored
-      user data, so it lives only on disk — confirm it's still there after your
-      first real sign-in, since a `vectorstore/<user_id>/` mismatch (wrong Clerk env,
-      different project ID, etc.) would show up as an empty state instead of this.
+- [x] **Live browser run against the owner's real signed-in session** — done, and it
+      caught two real bugs that every headless test had missed:
+      1. **`ValueError: source code string cannot contain null bytes`** — `/upload`
+         500'd on a real ZIP. `extract_python_chunks` only caught `SyntaxError`, but
+         `ast.parse` raises `ValueError` for a `.py` file containing null bytes (wrong
+         encoding / binary file misnamed `.py`). `process_code_zip` reads with
+         `errors="ignore"`, which doesn't strip nulls, so this is reachable on any
+         real-world zip. **Fixed** in `core/chunker.py` (catch `ValueError`, skip the
+         file) and hardened in `routers/upload.py` — parsing runs synchronously on the
+         request path, so any parse exception now returns a typed 400 naming the file
+         instead of an unhandled 500.
+      2. **The `user_id` assumption was wrong.** The pre-index built earlier this pass
+         went to `user_3HRtCpk2gYe4sNFWgQTB83hdZ8W`; the owner's *actual* live Clerk
+         session (read off the backend log during a real signed-in upload) is
+         `user_3HSNvAI5OiNlS2wujz6VF2mT6Zp`. The old index would never have been found
+         — it would have shown as an empty state mid-interview. Exactly the
+         `vectorstore/<user_id>/` mismatch flagged as a risk below; it happened.
+      Verified after the fixes, against the real session, through the real browser:
+      `POST /upload` → 200, 48 code chunks indexed from a real ZIP + 41 README chunks
+      via `/upload-text`; `POST /graph-data` → 200 in ~850ms, 4 concepts with genuinely
+      meaningful labels (`["Clustering","Embeddings"]`, `["Architecture","Design",
+      "Interview"]` — a visible improvement over the toy run's token-salad fallbacks),
+      6 semantic + 6 directed edges, 15 chunk points; `POST /concept-summary` → 200
+      with a real generated explanation, and a repeat click returned in **3ms**,
+      confirming `summary_cache` is live.
+- [ ] **Remaining: 4 more click-throughs, driven by hand.** One full pass is done. Do
+      the rest yourself to catch UI-layer things a fetch-level test can't see — node
+      hit targets, the Semantic ↔ Topological toggle re-render, whether the Sidebar's
+      Kahn-sorted learning path reads sensibly against real content.
+- [x] Pre-index a good dataset on the owner's account — done, **under the correct
+      `user_id` this time**: `vectorstore/user_3HSNvAI5OiNlS2wujz6VF2mT6Zp/` holds 12
+      files / ~89 chunks — an earlier snapshot of this same Demistify backend
+      (`main.py`, `routers/`, `core/*.py` — 48 code chunks, method-level via the
+      AST-walk fix, uploaded as a real ZIP through the real UI) plus `README.md` (41
+      chunks). "Here's a map of the tool you're looking at" is the actual demo content.
+      Verified end to end through the browser against the live session — see the
+      click-through entry above for numbers.
+      An orphaned `vectorstore/user_3HRtCpk2gYe4sNFWgQTB83hdZ8W/` (158 chunks) also
+      exists from the earlier wrong-`user_id` attempt. Harmless, but it's dead weight —
+      delete it if you want the folder clean.
 - [x] Two-command local startup, documented — see `README.md` → "Running it locally".
 - [x] README with architecture, how it works, design decisions, honest limitations —
       done, see `README.md`.
@@ -276,21 +296,24 @@ than silence.
    numba JIT ~4-7s. On a machine warming up for the very first time (no HF cache yet),
    budget extra time for the ~130MB BGE-small download.
 2. **Start frontend**: `cd frontend_app && npm run dev` → `http://localhost:3000`.
-3. Sign in, confirm the pre-indexed dataset loads (see Phase 5 note — this still needs
-   to be set up; nothing is pre-indexed as of this pass).
+3. Sign in, confirm the pre-indexed dataset loads. Your account
+   (`user_3HSNvAI5OiNlS2wujz6VF2mT6Zp`) is pre-indexed with this repo's own backend +
+   README — the Upload tab should report 12 files, not 0.
 4. Query: pick something whose answer spans 2-3 concepts in whatever's indexed — e.g.
    against this repo's own docs, _"How does the graph builder compute edges between
    concepts?"_ exercises the retriever, both cluster paths (real content, real
    clustering), and both edge types.
-5. Expected: a handful of concepts (this pass's 12-chunk toy run against a similar
-   query produced 4: 3 real clusters + the deliberately-labeled "Miscellaneous"
-   bucket). Server-side response time on a warm process: **~0.12s** end to end
-   (`load=0.001s retrieve=0.017s cluster=0.100s project=0.001s edges=0.000s` — logged
-   per-request by `routers/query.py`, confirmed live this pass). Real-world numbers
-   against a bigger, real dataset will run higher, mostly in the `cluster` step —
-   worth timing once for real before the interview and updating this line.
-6. Click node → explanation. **Verified live this pass** — real key, real request
-   against `/concept-summary`, 200 with a genuine generated explanation, comfortably
-   inside the 10s per-model timeout on the first model tried.
+5. Expected, measured against the real pre-indexed dataset through the browser:
+   **4 concepts** (3 real + the deliberately-labeled "Miscellaneous" bucket), 6
+   semantic edges, 6 directed edges, 15 chunk points, **~850ms** wall-clock from the
+   browser. Labels come out meaningful on real content — `["Clustering","Embeddings"]`,
+   `["Architecture","Design","Interview"]` — not the token-salad fallbacks a tiny
+   toy index produces. (A 12-chunk synthetic index measured ~0.12s server-side; the
+   ~850ms figure is the honest one to quote, since it's real data through the real
+   stack.)
+6. Click node → explanation. **Verified live through the browser** — 200 with a real
+   generated explanation, well inside the 10s per-model timeout on the first model
+   tried. Clicking the same node again returns in **3ms** (`summary_cache` hit), so
+   re-clicking during the demo is instant — a good thing to do deliberately on camera.
 7. Toggle Semantic ↔ Topological — confirms both `edges` and `directed_edges` render
    and that `Sidebar.tsx`'s Kahn sort produces a sane-looking suggested order.

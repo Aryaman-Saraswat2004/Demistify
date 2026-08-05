@@ -89,6 +89,25 @@ actually matters for the demo is the one-time warm-up (model load + UMAP JIT), w
 why it happens at server boot, logged as `Demistify backend ready.` — that's the line to
 wait for before the interviewer's first query.
 
+**"Tell me about a bug you found late."**
+Two, both caught only once I ran the thing for real in a browser rather than through
+tests. First: uploading a real ZIP 500'd. `extract_python_chunks` caught `SyntaxError`
+around `ast.parse` — the obvious failure for a malformed `.py` file — but `ast.parse`
+raises `ValueError`, not `SyntaxError`, when the source contains null bytes, which
+happens with a wrongly-encoded or binary file misnamed `.py`. And because the zip
+reader uses `errors="ignore"`, decoding doesn't strip nulls. So one bad file in a zip
+took down the entire upload. Fix was two lines to catch it and skip the file, plus a
+guard in the router so any parse failure returns a typed 400 naming the file instead
+of an unhandled 500 — parsing runs synchronously on the request path, so an exception
+there isn't just one failed background job, it's the whole request.
+
+Second, and more embarrassing: I'd pre-built a demo index under the wrong Clerk
+`user_id` — I'd taken it from the wrong place instead of reading it off a real
+signed-in session. The index was fine, it was just filed under an ID that would never
+be looked up, so the demo would have shown an empty state. The lesson I'd actually
+draw: both bugs were invisible to every headless test I ran, and both would have
+surfaced live in front of the interviewer.
+
 **"What would you do differently building it again?"**
 Pin dependencies from day one. This pass found that an unpinned `sentence-transformers`
 resolves to a version whose `Pooling` module requires a config key
