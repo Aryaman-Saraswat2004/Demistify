@@ -59,6 +59,22 @@ def _warm_up():
         logger.info("Warm-up: embedder loaded + dummy encode in %.2fs", time.perf_counter() - t0)
     except Exception as e:
         logger.warning("Warm-up: embedder load failed, will load lazily on first request: %s", e)
+        return
+
+    # Pre-embed the query screen's one-click examples.
+    #
+    # Measured on the deployed instance, encoding a single query is ~450ms --
+    # 0.1 vCPU, one BERT forward pass, nothing pathological. It is also the
+    # entire cost of a query once the index is cached. Paying it here, while
+    # nobody is watching, means the likeliest first interaction of a demo
+    # returns with no encode on the request path at all.
+    t1 = time.perf_counter()
+    try:
+        from core.retriever import prewarm_example_queries
+        n = prewarm_example_queries()
+        logger.info("Warm-up: pre-embedded %d example queries in %.2fs", n, time.perf_counter() - t1)
+    except Exception as e:
+        logger.warning("Warm-up: example-query prewarm failed: %s", e)
 
 
 @asynccontextmanager

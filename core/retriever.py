@@ -82,6 +82,84 @@ BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 # to "matched by coincidence" than "relevant".
 MIN_COSINE_SIMILARITY = 0.2
 
+# --- query embedding cache -------------------------------------------------
+#
+# After the index cache above, profiling on the deployed instance showed the
+# *entire* remaining cost of a query was this single encode:
+#
+#   retrieve breakdown: index=0.000s embed=0.458s search=0.000s
+#
+# ~450ms to embed one short sentence, against ~8ms for the identical call on a
+# laptop. Nothing is wrong with the model; the instance has 0.1 vCPU, and one
+# BERT forward pass against a tenth of a core is simply what that costs.
+#
+# It can't be made cheaper, so instead don't do it twice. Two things in the
+# demo path repeat a query string verbatim:
+#   - the five one-click example queries on the query screen;
+#   - re-running the *same* question under a different intent, which is the
+#     whole point of the intent comparison (same question, same index,
+#     different retrieval) and previously paid the 450ms again for an
+#     embedding that could not have changed.
+#
+# Bounded because entries are 384 floats plus a string; 256 of them is trivial
+# next to the model itself.
+_MAX_CACHED_QUERIES = 256
+_query_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
+_query_cache_lock = threading.Lock()
+
+
+def embed_query(query: str) -> np.ndarray:
+    """Encode a search query, reusing a previous result when the exact same
+    string has been seen before. Returns a normalized (1, dim) float32 array.
+
+    A copy is returned because callers get a mutable array and faiss operates
+    in place -- handing out the cached object itself would let one request
+    corrupt the entry for every later one.
+    """
+    with _query_cache_lock:
+        hit = _query_cache.get(query)
+        if hit is not None:
+            _query_cache.move_to_end(query)
+            return hit.copy()
+
+    emb = get_embedder().encode([BGE_QUERY_PREFIX + query]).astype("float32")
+    faiss.normalize_L2(emb)
+
+    with _query_cache_lock:
+        _query_cache[query] = emb
+        _query_cache.move_to_end(query)
+        while len(_query_cache) > _MAX_CACHED_QUERIES:
+            _query_cache.popitem(last=False)
+
+    return emb.copy()
+
+
+# The exact strings offered as one-click examples in
+# frontend_app/src/components/QueryInterface.tsx. Embedded during startup
+# warm-up so the most likely first click of a demo costs no encode at all.
+# If the frontend list changes, this one should change with it -- being out of
+# sync degrades to "no prewarm", never to a wrong answer.
+EXAMPLE_QUERIES = [
+    "How does clustering group chunks into concepts?",
+    "How does the graph builder compute semantic and directed edges?",
+    "How is the FAISS index built and searched?",
+    "What does the chunker do with different file types?",
+    "How does the retriever re-rank results by intent?",
+]
+
+
+def prewarm_example_queries() -> int:
+    """Populate the query cache with the UI's example queries. Returns how
+    many were embedded. Best-effort: never raise into startup."""
+    warmed = 0
+    for q in EXAMPLE_QUERIES:
+        try:
+            embed_query(q)
+            warmed += 1
+        except Exception as e:
+            logger.warning("Prewarm failed for %r: %s", q, e)
+    return warmed
+
 def retrieve_relevant_chunks(query: str, intent: str, top_k: int = 30, index_path=INDEX_PATH, meta_path=META_PATH):
     if not os.path.exists(index_path) or not os.path.exists(meta_path):
         raise RuntimeError("Index or metadata not found.")
@@ -92,9 +170,7 @@ def retrieve_relevant_chunks(query: str, intent: str, top_k: int = 30, index_pat
     index, metadata = _load_index_and_meta(index_path, meta_path)
     _t_load = time.perf_counter()
 
-    model = get_embedder()
-    query_emb = model.encode([BGE_QUERY_PREFIX + query]).astype("float32")
-    faiss.normalize_L2(query_emb)
+    query_emb = embed_query(query)
     _t_embed = time.perf_counter()
 
     similarities, indices = index.search(query_emb, top_k * 2)  # get extra results for filtering
