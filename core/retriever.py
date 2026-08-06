@@ -31,6 +31,17 @@ _index_cache: "OrderedDict[tuple, tuple]" = OrderedDict()
 _cache_lock = threading.Lock()
 
 
+def drop_index_cache() -> None:
+    """Release every cached index. Called before an upload indexes new content:
+    on a 512 MB instance the cache is a luxury that competes with the job
+    actually running, and it will be repopulated on the next query anyway."""
+    with _cache_lock:
+        n = len(_index_cache)
+        _index_cache.clear()
+    if n:
+        logger.info("Dropped %d cached index(es) to free memory for indexing", n)
+
+
 def _load_index_and_meta(index_path: str, meta_path: str):
     """Return (faiss_index, metadata), reading from disk only when the files
     are new or have changed since they were last read."""

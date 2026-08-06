@@ -59,18 +59,53 @@ async def _read_within_limit(file: UploadFile) -> bytes:
     return b"".join(parts)
 
 
+def _rss_mb() -> float:
+    """Resident set size in MB, or -1 where /proc isn't available (macOS)."""
+    try:
+        with open("/proc/self/status") as f:
+            return int(f.read().split("VmRSS:")[1].split()[0]) / 1024
+    except Exception:
+        return -1.0
+
+
 def _process_and_index(chunks: list, user_id: str):
-    """Background worker: embed chunks, build FAISS index, upload to Supabase."""
+    """Background worker: embed chunks, build FAISS index, upload to Supabase.
+
+    Instrumented deliberately. Indexing has twice been SIGKILLed by the OOM
+    killer on the 512 MB instance, and a background task that dies takes its
+    traceback with it -- the only evidence left is 'exited with status 137' in
+    the platform's event feed, which says nothing about where the memory went.
+    These log lines are what makes the next failure diagnosable.
+    """
     if not chunks:
         return
     try:
+        logger.info("[BG] start: %d chunks for %s, rss=%.0f MB",
+                    len(chunks), user_id, _rss_mb())
+
+        # Drop cached indexes before embedding. The retriever keeps parsed
+        # FAISS indexes in memory for query speed; during an upload that is
+        # dead weight competing for the same budget, and build_or_update_index
+        # is about to read the index off disk again anyway.
+        try:
+            from core.retriever import drop_index_cache
+            drop_index_cache()
+        except Exception:
+            pass
+
         embeddings = embed_chunks(chunks)
+        logger.info("[BG] embedded, rss=%.0f MB", _rss_mb())
+
         count, index_path, meta_path = build_or_update_index(embeddings, chunks, user_id)
+        del embeddings
+        logger.info("[BG] index built (%d vectors), rss=%.0f MB", count, _rss_mb())
+
         if index_path and meta_path:
             save_index_to_supabase(user_id, index_path, meta_path)
-        print(f"[BG] Indexed {count} chunks for user {user_id}")
+        logger.info("[BG] done: indexed %d chunks for %s, rss=%.0f MB",
+                    count, user_id, _rss_mb())
     except Exception as e:
-        print(f"[BG ERROR] Indexing failed for user {user_id}: {e}")
+        logger.exception("[BG ERROR] Indexing failed for user %s: %s", user_id, e)
 
 
 @router.post("/upload")

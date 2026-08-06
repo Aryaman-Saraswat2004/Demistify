@@ -23,8 +23,11 @@ def embed_chunks(chunks):
         return []
     model = get_embedder()
     texts = [chunk["content"] for chunk in chunks]
+    # batch_size is clamped inside the embedder (core/models.py) -- the value
+    # here is an upper bound, not a request. Left large so a machine with room
+    # can use it; the deployed 512 MB instance will quietly cap it.
     embeddings = model.encode(texts, batch_size=256, show_progress_bar=False)
-    return embeddings
+    return np.asarray(embeddings, dtype="float32")
 
 def build_or_update_index(embeddings, chunks, user_id: str):
     # Validate embeddings
