@@ -93,6 +93,19 @@ def _process_and_index(chunks: list, user_id: str):
         except Exception:
             pass
 
+        # Hand back everything that can be handed back before the memory-hungry
+        # step. Measured on the deployed instance, RSS at the start of indexing
+        # was already 322 MB of a 512 MB budget, so the headroom this reclaims
+        # is a meaningful fraction of what's left.
+        import gc
+        gc.collect()
+        try:
+            from core.models import _release_freed_memory
+            _release_freed_memory()
+        except Exception:
+            pass
+        logger.info("[BG] after reclaim, rss=%.0f MB", _rss_mb())
+
         embeddings = embed_chunks(chunks)
         logger.info("[BG] embedded, rss=%.0f MB", _rss_mb())
 

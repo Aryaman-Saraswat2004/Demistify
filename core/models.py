@@ -74,6 +74,15 @@ def _load_malloc_trim():
 
 _release_freed_memory = _load_malloc_trim()
 
+
+def _rss_mb() -> float:
+    """Resident set size in MB, or -1 where /proc isn't available (macOS)."""
+    try:
+        with open("/proc/self/status") as f:
+            return int(f.read().split("VmRSS:")[1].split()[0]) / 1024
+    except Exception:
+        return -1.0
+
 # ONNX export of BAAI/bge-small-en-v1.5, int8-quantized, published by the Qdrant
 # team (this is the same artefact the `fastembed` library pulls for this model).
 # Pinned to a repo + filename rather than a loose model name so a deploy can
@@ -105,7 +114,19 @@ EMBEDDING_DIM = 384
 #
 # Budgeting rows * width instead makes the peak flat regardless of input: many
 # short chunks per batch, few long ones, same ceiling either way.
-MAX_BATCH_TOKENS = 2048
+#
+# 1024 rather than something larger because the deployed baseline is far higher
+# than a dev machine's: measured at the start of an indexing job on Render,
+# RSS was already 322 MB of the 512 MB limit (against 149 MB for the same code
+# in a Linux container on ARM). Roughly 190 MB of headroom does not leave room
+# for a generous batch, and indexing is a background job where latency matters
+# much less than finishing at all.
+MAX_BATCH_TOKENS = int(os.getenv("MAX_BATCH_TOKENS", "1024"))
+
+# Log RSS every N batches during a long encode. Silent for the 1-batch encodes
+# on the query path; the point is to make a background indexing job that dies
+# leave a trail, since an OOM kill takes the traceback with it.
+_RSS_LOG_EVERY = 10
 
 # Retained only so the value is documented somewhere; nothing reads it.
 DEFAULT_BATCH_SIZE = 8
@@ -206,14 +227,22 @@ class OnnxEmbedder:
         vectors = np.empty((len(texts), EMBEDDING_DIM), dtype="float32")
         batch: list[int] = []
         batch_max = 0
+        flushed = 0
 
         def flush(positions: list[int]) -> None:
+            nonlocal flushed
             if not positions:
                 return
             vectors[positions] = self._encode_batch([encodings[i] for i in positions])
             # See _load_malloc_trim. Without this, RSS ratchets upward across a
             # long upload and a 512 MB instance is OOM-killed partway through.
             _release_freed_memory()
+            flushed += 1
+            if len(texts) > 32 and flushed % _RSS_LOG_EVERY == 0:
+                logger.info(
+                    "encode progress: batch %d, %d/%d texts, rss=%.0f MB",
+                    flushed, min(flushed * len(positions), len(texts)), len(texts), _rss_mb(),
+                )
 
         for i in order:
             candidate_max = max(batch_max, lengths[i])
