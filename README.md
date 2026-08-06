@@ -10,9 +10,10 @@ the design decisions behind it, and — deliberately — what's not done yet.
 
 **Live:** frontend at [demistify.vercel.app](https://demistify.vercel.app),
 API at [demistify-api.onrender.com](https://demistify-api.onrender.com)
-(`/keep-alive` is the health check). Both on free tiers, so the API spins down
-after 15 minutes idle and takes ~50s to wake — the landing page fires a warm-up
-ping on load to overlap that with sign-in.
+(`/keep-alive` is the health check). Both on free tiers — 512 MB and 0.1 vCPU
+for the API — and a query returns in **~0.32s end to end from a browser in
+India**, of which ~0.30s is network latency to the Oregon region. Server-side
+work is ~20ms. See [Making it fast on a free tier](#making-it-fast-on-a-free-tier).
 
 ---
 
@@ -249,14 +250,58 @@ Frontend (Vercel): `NEXT_PUBLIC_BACKEND_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
    *uploading* is CPU-bound embedding and runs roughly 10× slower than local —
    budget minutes for a large ZIP, and prefer indexing ahead of a demo rather than
    during one.
-4. **Free instances spin down after 15 min idle** and take ~50s to wake. That wait
-   is the container starting, not the app: the process itself is ready in ~0.2s.
-   Both the landing page and the dashboard fire a `/keep-alive` ping on mount so
-   the wake overlaps with reading and signing in, and `render.yaml` points the
-   health check at the same endpoint. For a scheduled demo, open the site a couple
-   of minutes beforehand. An external 10-minute pinger (UptimeRobot's free tier)
-   would remove the wait entirely; 750 free instance-hours/month is enough to keep
-   one service up continuously.
+4. **Free instances spin down after 15 min idle** and take ~50s to wake — that
+   wait is the container starting, not the app, which is ready in ~0.2s. Solved
+   by a `pg_cron` job in the project's own Supabase database that pings
+   `/keep-alive` every 10 minutes:
+
+   ```sql
+   select cron.schedule('demistify-keep-warm', '*/10 * * * *',
+     $$select net.http_get('https://demistify-api.onrender.com/keep-alive')$$);
+   ```
+
+   Chosen over an external monitor because it needs no additional account, runs
+   server-side (so it works whether or not any laptop is on), and doubles as the
+   activity that stops a free Supabase project from auto-pausing after 7 days —
+   which matters, since that project is where the indexes live. 730 hours/month
+   of uptime fits inside the 750 free instance-hours. The landing page and
+   dashboard also ping on mount as a backstop.
+
+## Making it fast on a free tier
+
+The first deploy was noticeably slower than localhost. Profiling — not guessing —
+found three separate causes, in the order they were fixed:
+
+| | before | after |
+|---|---|---|
+| cold start | 51s | eliminated (kept warm) |
+| query, end to end from India | 0.77–1.5s | **0.32s** |
+| server-side work per query | ~500ms | ~20ms |
+
+**The index was being deserialized on every request.** `retrieve_relevant_chunks`
+called `faiss.read_index()` and `pickle.load()` per query. Invisible on a laptop
+(24ms), 97% of server time on 0.1 vCPU. Now cached in-process, keyed by path +
+mtime so a re-upload invalidates it without the upload path needing to know the
+cache exists. LRU-capped at 4 users, because 512 MB.
+
+**Then the entire remaining cost was one embed.** The instrumentation was
+unambiguous once the index cache landed:
+
+```
+retrieve breakdown: index=0.000s embed=0.458s search=0.000s
+```
+
+~450ms to encode a single short sentence, against ~8ms locally. Nothing is wrong
+with the model — that is what one BERT forward pass costs against a tenth of a
+core. It can't be made cheaper, so it isn't done twice: query embeddings are
+cached by exact string, and startup pre-embeds the five one-click example
+queries while nobody is waiting. The intent comparison — same question, both
+intents — now reuses the embedding it obviously should have been reusing.
+
+**What's left is physics.** ~0.30s of the remaining 0.32s is round-trip latency
+to Oregon. Moving the service to Render's Singapore region would cut it to
+roughly 0.1s; it's untouched only because region is immutable after creation and
+recreating the service means re-entering secrets.
 
 ### Why the `deploy` branch
 
