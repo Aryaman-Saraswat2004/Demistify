@@ -282,11 +282,14 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
       <div className="mb-6 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
         <div className="font-medium">Keep uploads under {MAX_UPLOAD_MB} MB</div>
         <div className="mt-1 text-amber-100/80">
-          This demo runs on a free tier (512 MB RAM, 0.1 vCPU). Zip source files
-          only — exclude <code className="text-amber-200">node_modules</code>,{' '}
-          <code className="text-amber-200">venv</code>, build output, and media.
-          Larger archives are rejected, and a few hundred files will take a
-          minute or two to index.
+          This demo runs on a free tier (512 MB RAM, 0.1 vCPU). Zip{' '}
+          <span className="text-amber-200">source files only</span> — exclude{' '}
+          <code className="text-amber-200">node_modules</code>,{' '}
+          <code className="text-amber-200">venv</code>, build output and media.
+          Indexing is CPU-bound here: measured at roughly{' '}
+          <span className="text-amber-200">10–15 seconds per file</span>, so a
+          12-file project takes about 2½ minutes. Progress is shown below — you
+          can query as soon as the count starts rising.
         </div>
       </div>
       {errorMessage && (
