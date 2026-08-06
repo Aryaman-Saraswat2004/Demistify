@@ -22,9 +22,42 @@ echo "   Rebuilding the Demistify demo index"
 echo "  ════════════════════════════════════════════════════════"
 echo
 
-if [ ! -d venv ]; then
-  echo "  No venv found, creating one..."
-  python3 -m venv venv
+# Pick an interpreter the pinned dependencies actually support.
+#
+# Two ways this goes wrong on a Mac, and both happened here:
+#   - the existing venv was on 3.9 (Apple's system Python). Everything in
+#     requirements.txt needs >=3.10, so pip reported the confusing
+#     "Could not find a version that satisfies fastapi==0.141.1".
+#   - `python3` is 3.14, which is *too new*: onnxruntime publishes no wheel
+#     for it below 1.24, and this project pins 1.23.2 to match production.
+#
+# So: prefer 3.11 (what the deployed instance runs), then 3.12/3.13, and only
+# fall back to bare python3 if none of those exist.
+PY_BIN=""
+for c in /opt/homebrew/bin/python3.11 python3.11 python3.12 python3.13 python3; do
+  if command -v "$c" >/dev/null 2>&1; then
+    V=$("$c" -c 'import sys; print("%d%02d" % sys.version_info[:2])' 2>/dev/null || echo 0)
+    if [ "$V" -ge 310 ] && [ "$V" -le 313 ]; then PY_BIN="$c"; break; fi
+  fi
+done
+
+if [ -z "$PY_BIN" ]; then
+  echo "  !! No Python between 3.10 and 3.13 found."
+  echo "     Install one with:  brew install python@3.11"
+  read -p "  Press Return to close. "; exit 1
+fi
+echo "  Using $($PY_BIN --version) from $PY_BIN"
+
+# Rebuild the venv if it's missing or on the wrong interpreter.
+NEED_VENV=1
+if [ -x venv/bin/python ]; then
+  CUR=$(venv/bin/python -c 'import sys; print("%d%02d" % sys.version_info[:2])' 2>/dev/null || echo 0)
+  [ "$CUR" -ge 310 ] && [ "$CUR" -le 313 ] && NEED_VENV=0
+fi
+if [ "$NEED_VENV" = "1" ]; then
+  echo "  Recreating venv/ on a supported Python..."
+  rm -rf venv
+  "$PY_BIN" -m venv venv
 fi
 
 echo "  [1/3] Installing dependencies (first run takes a few minutes)..."

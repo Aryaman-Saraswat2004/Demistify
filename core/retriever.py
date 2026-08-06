@@ -151,11 +151,11 @@ def embed_query(query: str) -> np.ndarray:
 # If the frontend list changes, this one should change with it -- being out of
 # sync degrades to "no prewarm", never to a wrong answer.
 EXAMPLE_QUERIES = [
-    "How does clustering group chunks into concepts?",
-    "How does the graph builder compute semantic and directed edges?",
-    "How is the FAISS index built and searched?",
-    "What does the chunker do with different file types?",
+    "How does the app explain a concept to the user?",
+    "What happens end to end when a user submits a query?",
     "How does the retriever re-rank results by intent?",
+    "How is reading order inferred between concepts?",
+    "How is the FAISS index built and searched?",
 ]
 
 

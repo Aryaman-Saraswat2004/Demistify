@@ -73,11 +73,11 @@ useEffect(() => {
   // in the indexed corpus -- clicking one produced a thin, unconvincing graph,
   // which is the worst possible thing for a one-click affordance to do.
   const exampleQueries = [
-    "How does clustering group chunks into concepts?",
-    "How does the graph builder compute semantic and directed edges?",
+    "How does the app explain a concept to the user?",
+    "What happens end to end when a user submits a query?",
+    "How does the retriever re-rank results by intent?",
+    "How is reading order inferred between concepts?",
     "How is the FAISS index built and searched?",
-    "What does the chunker do with different file types?",
-    "How does the retriever re-rank results by intent?"
   ];
 
   const intentOptions = [
