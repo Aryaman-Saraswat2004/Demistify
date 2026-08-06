@@ -15,6 +15,11 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
   const [activeTab, setActiveTab] = useState<'files' | 'text'>('files');
   const [isUploading, setIsUploading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  // Clearing deletes the index from local disk *and* Supabase, and there is no
+  // undo -- the only way back is re-indexing every source file. One stray
+  // click destroyed a prepared demo dataset, so the button now has to be
+  // pressed twice, and says what it is about to do in between.
+  const [confirmClear, setConfirmClear] = useState(false);
   const [isTextUploading, setIsTextUploading] = useState(false);
   const [indexingQueued, setIndexingQueued] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -39,8 +44,21 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
         return fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/upload`, {
           method: "POST",
           body: formData,
-        }).then((res) => {
-          if (!res.ok) throw new Error(`Failed to upload ${file.name}`);
+        }).then(async (res) => {
+          if (!res.ok) {
+            // Surface the server's own explanation. The size-limit rejection
+            // (413) says exactly what is wrong and what to do about it, and
+            // replacing that with a generic string throws away the only
+            // useful information in the response.
+            let detail = `Failed to upload ${file.name}`;
+            try {
+              const body = await res.json();
+              if (typeof body?.detail === "string") detail = body.detail;
+            } catch {
+              // not JSON — keep the generic message
+            }
+            throw new Error(detail);
+          }
           return res.json();
         });
       })
@@ -51,7 +69,11 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
     showQueuedBadge();
   } catch (error) {
     console.error("Error uploading files:", error);
-    setErrorMessage("There was an error queuing one or more files for indexing.");
+    setErrorMessage(
+      error instanceof Error
+        ? error.message
+        : "There was an error queuing one or more files for indexing."
+    );
   } finally {
     setIsUploading(false);
   }
@@ -59,6 +81,16 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
 
   const handleClearVectorstore = async () => {
   if (isClearing) return;
+
+  // First press arms it, second press does it. Auto-disarms so the button
+  // can't sit in a primed state waiting to catch someone out later.
+  if (!confirmClear) {
+    setConfirmClear(true);
+    setErrorMessage(null);
+    setTimeout(() => setConfirmClear(false), 5000);
+    return;
+  }
+  setConfirmClear(false);
   setIsClearing(true);
   try {
     const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/refresh-index`, {
@@ -264,10 +296,16 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
             className={`px-6 py-2 rounded-lg transition-colors ${
               isClearing
                 ? 'bg-gray-400 text-white cursor-not-allowed'
-                : 'bg-red-600 hover:bg-red-700 text-white'
+                : confirmClear
+                  ? 'bg-amber-500 hover:bg-amber-600 text-white ring-2 ring-amber-300'
+                  : 'bg-red-600 hover:bg-red-700 text-white'
             }`}
           >
-            {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
+            {isClearing
+              ? 'Clearing...'
+              : confirmClear
+                ? 'Delete everything? Click again'
+                : 'Clear Vectorstore'}
           </button>
         </div>
 
@@ -330,10 +368,16 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
             className={`px-6 py-2 rounded-lg transition-colors ${
               isClearing
                 ? 'bg-gray-400 text-white cursor-not-allowed'
-                : 'bg-red-600 hover:bg-red-700 text-white'
+                : confirmClear
+                  ? 'bg-amber-500 hover:bg-amber-600 text-white ring-2 ring-amber-300'
+                  : 'bg-red-600 hover:bg-red-700 text-white'
             }`}
           >
-            {isClearing ? 'Clearing...' : 'Clear Vectorstore'}
+            {isClearing
+              ? 'Clearing...'
+              : confirmClear
+                ? 'Delete everything? Click again'
+                : 'Clear Vectorstore'}
           </button>
         </div>
         {indexingQueued && (

@@ -1,10 +1,62 @@
+import logging
+import os
+
 from fastapi import APIRouter, UploadFile, File, HTTPException, Form, BackgroundTasks
 from pydantic import BaseModel
 from core.chunker import process_pdf, process_code_zip, process_markdown, process_plaintext
 from core.embedding import embed_chunks, build_or_update_index, save_index_to_supabase
 from core.embedding import clear_vectorstore
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Hard ceiling on an upload.
+#
+# This is not a nicety. `/upload` materializes the whole file in memory before
+# it can look at it, on top of the ~300 MB the app already holds. A 368 MB ZIP
+# was uploaded to a 512 MB instance and the kernel OOM-killed the process
+# mid-request: the service restarted, the ephemeral disk was wiped, and the
+# frontend sat on "Uploading..." forever because the server that owed it a
+# response no longer existed.
+#
+# Refusing early and clearly is strictly better than dying. Sized so that the
+# file plus the app stays well inside the instance; raise MAX_UPLOAD_MB if the
+# service is ever moved somewhere with real memory.
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+
+_READ_CHUNK = 1024 * 1024
+
+
+async def _read_within_limit(file: UploadFile) -> bytes:
+    """Read an upload, aborting as soon as it exceeds the cap.
+
+    Deliberately incremental rather than `await file.read()`: the point is to
+    stop at the limit instead of allocating the entire body first and only
+    then discovering it was too big -- by which time the damage is done.
+    """
+    parts: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            logger.warning(
+                "Rejected upload %r: exceeded %d MB limit", file.filename, MAX_UPLOAD_MB
+            )
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"'{file.filename}' is larger than the {MAX_UPLOAD_MB} MB limit. "
+                    "This instance has 512 MB of memory and indexing runs on 0.1 vCPU, "
+                    "so a large archive cannot be processed here. Try a smaller ZIP "
+                    "(source only, no node_modules / venv / build output / media)."
+                ),
+            )
+        parts.append(chunk)
+    return b"".join(parts)
 
 
 def _process_and_index(chunks: list, user_id: str):
@@ -28,7 +80,7 @@ async def upload_file(
     user_id: str = Form(...),
 ):
     filename = file.filename.lower()
-    content = await file.read()
+    content = await _read_within_limit(file)
 
     # Parsing runs synchronously, on the request path (only the embed+index
     # step below is backgrounded) -- so an unhandled exception here doesn't
