@@ -89,10 +89,25 @@ MAX_SEQUENCE_LENGTH = 512
 
 EMBEDDING_DIM = 384
 
-# Small batches bound the transient activation buffer, which is sized by
-# batch_size * longest_sequence_in_batch * hidden_dim. 8 measured as a good
-# balance: large enough that per-call overhead stays amortised, small enough
-# that one unusually long chunk can't inflate a whole batch's padding.
+# Batching is by token budget, not by item count.
+#
+# A fixed batch size is the wrong knob, and getting this wrong cost a working
+# service. Peak activation memory for a transformer batch scales with
+# rows * padded_width, and self-attention scales with the *square* of the
+# width. A batch of 8 short chunks is nothing; a batch of 8 chunks that are
+# each 512 tokens allocates attention matrices of 8 * heads * 512 * 512 and
+# OOM-kills a 512 MB instance.
+#
+# That is exactly what happened: sorting chunks by length (to reduce padding
+# waste) also concentrated all the longest chunks into the same batch, so
+# indexing 11 chunks succeeded while 68 chunks -- same code, same file types --
+# was killed, because only the larger job produced a full batch of long ones.
+#
+# Budgeting rows * width instead makes the peak flat regardless of input: many
+# short chunks per batch, few long ones, same ceiling either way.
+MAX_BATCH_TOKENS = 2048
+
+# Retained only so the value is documented somewhere; nothing reads it.
 DEFAULT_BATCH_SIZE = 8
 
 _embedder = None
@@ -174,30 +189,58 @@ class OnnxEmbedder:
         if not texts:
             return np.empty((0, EMBEDDING_DIM), dtype="float32")
 
-        batch_size = max(1, min(int(batch_size), DEFAULT_BATCH_SIZE))
+        # `batch_size` is accepted and ignored -- batching is by token budget,
+        # not by item count. See MAX_BATCH_TOKENS.
+        del batch_size
 
-        # Batch length-alike texts together. Every sequence in a batch is padded
-        # to the longest one in it, so mixing a 20-token chunk with a 500-token
-        # chunk makes the short one cost as much as the long one. Sorting first
-        # cuts wasted padding; the original order is restored below because
-        # callers index the result positionally against their input.
-        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        # Tokenize once, without padding, so the real length of every text is
+        # known before anything is batched. Padding is applied per batch below,
+        # to that batch's own longest sequence.
+        encodings = self._tokenizer.encode_batch(list(texts))
+        lengths = [len(e.ids) for e in encodings]
+
+        # Sort by length so each batch pads to something close to its own
+        # members' size instead of to a single outlier.
+        order = sorted(range(len(texts)), key=lambda i: lengths[i])
 
         vectors = np.empty((len(texts), EMBEDDING_DIM), dtype="float32")
-        for start in range(0, len(order), batch_size):
-            positions = order[start:start + batch_size]
-            vectors[positions] = self._encode_batch([texts[i] for i in positions])
-            # See _load_malloc_trim. Without this, RSS ratchets up across a
-            # long upload and a 512 MB instance gets OOM-killed partway
-            # through indexing a large ZIP.
+        batch: list[int] = []
+        batch_max = 0
+
+        def flush(positions: list[int]) -> None:
+            if not positions:
+                return
+            vectors[positions] = self._encode_batch([encodings[i] for i in positions])
+            # See _load_malloc_trim. Without this, RSS ratchets upward across a
+            # long upload and a 512 MB instance is OOM-killed partway through.
             _release_freed_memory()
+
+        for i in order:
+            candidate_max = max(batch_max, lengths[i])
+            # Cost of running this batch is driven by rows * padded_width, and
+            # attention is quadratic in the width -- so the budget is on the
+            # product, never on the row count alone.
+            if batch and (len(batch) + 1) * candidate_max > MAX_BATCH_TOKENS:
+                flush(batch)
+                batch, batch_max = [], 0
+                candidate_max = lengths[i]
+            batch.append(i)
+            batch_max = candidate_max
+        flush(batch)
 
         return vectors
 
-    def _encode_batch(self, batch: Sequence[str]) -> np.ndarray:
-        encodings = self._tokenizer.encode_batch(list(batch))
-        input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
-        attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+    def _encode_batch(self, encodings: Sequence) -> np.ndarray:
+        """Run one already-tokenized batch, padded to its own longest member."""
+        width = max(len(e.ids) for e in encodings)
+        pad_id = 0
+
+        input_ids = np.full((len(encodings), width), pad_id, dtype=np.int64)
+        attention_mask = np.zeros((len(encodings), width), dtype=np.int64)
+        for row, e in enumerate(encodings):
+            n = len(e.ids)
+            input_ids[row, :n] = e.ids
+            attention_mask[row, :n] = e.attention_mask
 
         feed = {"input_ids": input_ids, "attention_mask": attention_mask}
         if "token_type_ids" in self._input_names:

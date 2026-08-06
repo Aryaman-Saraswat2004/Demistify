@@ -2,6 +2,10 @@
 import React, { useState, useCallback } from 'react';
 import { Upload, File, FileText, Archive, X, CheckCircle } from 'lucide-react';
 
+// Mirrors MAX_UPLOAD_MB in routers/upload.py. The server is authoritative;
+// this copy exists so the UI can warn up front and reject before uploading.
+const MAX_UPLOAD_MB = 25;
+
 interface FileUploadProps {
   onFilesUploaded: (files: File[]) => void;
   onTextInput: (text: string) => void;
@@ -23,14 +27,84 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
   const [isTextUploading, setIsTextUploading] = useState(false);
   const [indexingQueued, setIndexingQueued] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [indexStatus, setIndexStatus] = useState<string | null>(null);
+
+  /** Poll /file-summary until the indexed file count stops changing.
+   *
+   * Indexing is a background task, so /upload returns "queued" immediately and
+   * the UI previously said nothing further. On a 0.1 vCPU instance a few
+   * hundred chunks take a minute or more, which is indistinguishable from a
+   * hang if nothing on screen moves -- uploads that were merely slow got read
+   * as uploads that were broken. */
+  const trackIndexing = async () => {
+    const url = `${process.env.NEXT_PUBLIC_BACKEND_URL}/file-summary?user_id=${encodeURIComponent(userId)}`;
+    const read = async (): Promise<number | null> => {
+      try {
+        const r = await fetch(url);
+        if (!r.ok) return null;
+        return (await r.json())?.total_unique_files ?? 0;
+      } catch {
+        return null;
+      }
+    };
+
+    const baseline = (await read()) ?? 0;
+    let latest = baseline;
+    let settledPolls = 0;
+
+    setIndexStatus('Indexing…');
+    for (let poll = 1; poll <= 80; poll++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      const total = await read();
+      if (total === null) continue;
+
+      if (total > latest) {
+        latest = total;
+        settledPolls = 0;
+        setIndexStatus(`Indexed ${latest} file${latest === 1 ? '' : 's'}…`);
+      } else if (latest > baseline) {
+        // Count has grown and then stopped growing: two quiet polls in a row
+        // is a good enough finish signal without an explicit job status API.
+        settledPolls += 1;
+        if (settledPolls >= 2) {
+          setIndexStatus(`Done — ${latest} file${latest === 1 ? '' : 's'} indexed`);
+          setTimeout(() => setIndexStatus(null), 6000);
+          return;
+        }
+      } else {
+        setIndexStatus(`Indexing… (${poll * 3}s)`);
+      }
+    }
+    // Four minutes without settling. Say so plainly rather than spinning
+    // forever -- on a free instance this usually means the archive was large.
+    setIndexStatus('Still indexing — large uploads can take several minutes.');
+    setTimeout(() => setIndexStatus(null), 8000);
+  };
 
   const showQueuedBadge = () => {
     setIndexingQueued(true);
     setTimeout(() => setIndexingQueued(false), 4000);
+    void trackIndexing();
   };
 
   const handleIndexFiles = async () => {
   if (uploadedFiles.length === 0 || isUploading) return;
+
+  // Reject oversized files here, before spending time uploading them only to
+  // be refused. The server enforces the same limit -- this is convenience, not
+  // security.
+  const tooBig = uploadedFiles.filter((f) => f.size > MAX_UPLOAD_MB * 1024 * 1024);
+  if (tooBig.length > 0) {
+    const names = tooBig
+      .map((f) => `${f.name} (${(f.size / 1024 / 1024).toFixed(0)} MB)`)
+      .join(', ');
+    setErrorMessage(
+      `Too large to index here: ${names}. The limit is ${MAX_UPLOAD_MB} MB — ` +
+      `zip source files only, without node_modules, venv, build output or media.`
+    );
+    return;
+  }
+
   setIsUploading(true);
   setErrorMessage(null);
 
@@ -201,6 +275,20 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
 
   return (
     <div className="w-full max-w-2xl mx-auto">
+      {/* Size guidance, stated before the upload rather than after a failure.
+          The hosted API runs on a 512 MB / 0.1 vCPU free instance; anything
+          much bigger than this either can't be held in memory or takes long
+          enough that people assume it has hung. */}
+      <div className="mb-6 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
+        <div className="font-medium">Keep uploads under {MAX_UPLOAD_MB} MB</div>
+        <div className="mt-1 text-amber-100/80">
+          This demo runs on a free tier (512 MB RAM, 0.1 vCPU). Zip source files
+          only — exclude <code className="text-amber-200">node_modules</code>,{' '}
+          <code className="text-amber-200">venv</code>, build output, and media.
+          Larger archives are rejected, and a few hundred files will take a
+          minute or two to index.
+        </div>
+      </div>
       {errorMessage && (
         <div className="mb-6 flex items-start justify-between gap-4 rounded-lg border border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-red-200">
           <span>{errorMessage}</span>
@@ -310,7 +398,19 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesUploaded, onTextI
         </div>
 
           {/* Background indexing badge */}
-          {indexingQueued && (
+          {indexStatus && (
+            <div className="mt-3 flex items-center gap-2 bg-blue-500/20 border border-blue-500/40 rounded-lg px-4 py-2 text-blue-200 text-sm">
+              <span className="animate-spin inline-block w-4 h-4 border-2 border-blue-200 border-t-transparent rounded-full" />
+              {indexStatus}
+            </div>
+          )}
+          {indexStatus && (
+          <div className="mt-3 flex items-center gap-2 bg-blue-500/20 border border-blue-500/40 rounded-lg px-4 py-2 text-blue-200 text-sm">
+            <span className="animate-spin inline-block w-4 h-4 border-2 border-blue-200 border-t-transparent rounded-full" />
+            {indexStatus}
+          </div>
+        )}
+        {indexingQueued && (
             <div className="mt-3 flex items-center gap-2 bg-green-500/20 border border-green-500/40 rounded-lg px-4 py-2 text-green-300 text-sm animate-pulse">
               <CheckCircle className="w-4 h-4" />
               Files queued! Indexing in background — you can start chatting now.
