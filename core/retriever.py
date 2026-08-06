@@ -1,8 +1,68 @@
 import faiss
+import logging
 import pickle
 import numpy as np
 import os
+import threading
+import time
+from collections import OrderedDict
 from core.models import get_embedder
+
+logger = logging.getLogger(__name__)
+
+# --- index cache -----------------------------------------------------------
+#
+# Deserializing the FAISS index and unpickling the metadata used to happen on
+# *every* /graph-data request. On a laptop that's invisible; profiled on the
+# deployed 0.1 vCPU instance it was ~450-600ms of a ~500ms request -- 97% of
+# server time, and roughly 20x the 24ms the same step costs locally. The
+# actual search over a few thousand vectors is trivial by comparison; it was
+# the repeated I/O + deserialize that dominated.
+#
+# So keep the parsed objects in memory, keyed by path *and* mtime: a re-upload
+# rewrites both files, the mtime changes, and the stale entry is simply never
+# hit again. That makes the cache self-invalidating without needing the upload
+# path to know it exists.
+#
+# Capped, because this is a 512 MB box and a per-user index is not tiny. LRU
+# eviction keeps the working set to whoever is actually querying.
+_MAX_CACHED_USERS = 4
+_index_cache: "OrderedDict[tuple, tuple]" = OrderedDict()
+_cache_lock = threading.Lock()
+
+
+def _load_index_and_meta(index_path: str, meta_path: str):
+    """Return (faiss_index, metadata), reading from disk only when the files
+    are new or have changed since they were last read."""
+    key = (
+        index_path,
+        meta_path,
+        os.path.getmtime(index_path),
+        os.path.getmtime(meta_path),
+    )
+
+    with _cache_lock:
+        hit = _index_cache.get(key)
+        if hit is not None:
+            _index_cache.move_to_end(key)
+            return hit
+
+    # Read outside the lock: this is the slow part, and two concurrent misses
+    # doing the work twice is cheaper than every request serializing behind
+    # one mutex.
+    index = faiss.read_index(index_path)
+    with open(meta_path, "rb") as f:
+        metadata = pickle.load(f)
+
+    with _cache_lock:
+        _index_cache[key] = (index, metadata)
+        _index_cache.move_to_end(key)
+        while len(_index_cache) > _MAX_CACHED_USERS:
+            evicted, _ = _index_cache.popitem(last=False)
+            logger.info("Index cache full, evicted %s", evicted[0])
+
+    logger.info("Index cache miss, loaded %s (%d vectors)", index_path, index.ntotal)
+    return index, metadata
 
 
 INDEX_PATH = "vectorstore/index.faiss"
@@ -26,15 +86,24 @@ def retrieve_relevant_chunks(query: str, intent: str, top_k: int = 30, index_pat
     if not os.path.exists(index_path) or not os.path.exists(meta_path):
         raise RuntimeError("Index or metadata not found.")
 
+    # Cached (see _load_index_and_meta) -- this is the step that dominated the
+    # request on the deployed instance.
+    _t0 = time.perf_counter()
+    index, metadata = _load_index_and_meta(index_path, meta_path)
+    _t_load = time.perf_counter()
+
     model = get_embedder()
     query_emb = model.encode([BGE_QUERY_PREFIX + query]).astype("float32")
     faiss.normalize_L2(query_emb)
-    index = faiss.read_index(index_path)
+    _t_embed = time.perf_counter()
 
     similarities, indices = index.search(query_emb, top_k * 2)  # get extra results for filtering
+    _t_search = time.perf_counter()
 
-    with open(meta_path, "rb") as f:
-        metadata = pickle.load(f)
+    logger.info(
+        "retrieve breakdown: index=%.3fs embed=%.3fs search=%.3fs",
+        _t_load - _t0, _t_embed - _t_load, _t_search - _t_embed,
+    )
 
     # Score boost based on intent
     intent_weights = {
